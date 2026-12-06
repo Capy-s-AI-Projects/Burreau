@@ -9,8 +9,10 @@ Everything stays on your computer, encrypted. *Say it like "burrow".*
 
 ## Status
 
-Milestone **M0** (de-risking spikes) is under way. Its measurements are in
-[`docs/M0.md`](docs/M0.md). There is no app to download yet.
+Milestones **M0** (de-risking spikes, [`docs/M0.md`](docs/M0.md)) and **M1** (the core library:
+encrypted storage, keys, notes, tags, history, word search, Markdown export and import,
+[`docs/M1.md`](docs/M1.md)) are done. Next is M2, the app itself. There is no app to download
+yet.
 
 What is planned for v0.1 (see [`PLAN.md`](PLAN.md) for the details):
 
@@ -32,6 +34,12 @@ You need [Rust](https://rustup.rs) (1.88 or newer). For now there is only the co
 ```bash
 scripts/fetch-model.sh
 cargo test -p burreau-core
+```
+
+Save and search timings at 10 000 notes:
+
+```bash
+cargo bench -p burreau-core --bench store
 ```
 
 The M0 numbers can be reproduced with:

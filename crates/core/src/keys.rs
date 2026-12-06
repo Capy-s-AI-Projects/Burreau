@@ -52,48 +52,73 @@ impl std::fmt::Debug for DbKey {
     }
 }
 
-/// The OS keychain (macOS Keychain, Windows Credential Manager, Linux Secret Service).
-pub struct Keychain {
-    account: String,
+/// Where the database key is kept in keychain mode. The real one is [`OsKeychain`]; tests use
+/// [`MemorySecrets`].
+pub trait SecretStore: Send + Sync {
+    fn store(&self, account: &str, key: &DbKey) -> Result<()>;
+    /// `Ok(None)` when no key is stored for this account.
+    fn load(&self, account: &str) -> Result<Option<DbKey>>;
+    /// Succeeds if there was nothing to delete.
+    fn delete(&self, account: &str) -> Result<()>;
 }
 
-impl Keychain {
-    /// `account` identifies one database (its id), so several can coexist.
-    pub fn new(account: &str) -> Self {
-        Self {
-            account: account.to_owned(),
-        }
-    }
+/// The OS keychain (macOS Keychain, Windows Credential Manager, Linux Secret Service).
+pub struct OsKeychain;
 
-    fn entry(&self) -> Result<keyring::Entry> {
-        keyring::Entry::new(KEYCHAIN_SERVICE, &self.account)
-            .context("the OS keychain is not available")
+impl OsKeychain {
+    fn entry(account: &str) -> Result<keyring::Entry> {
+        keyring::Entry::new(KEYCHAIN_SERVICE, account)
+            .context("the system keychain is not available")
     }
+}
 
-    pub fn store(&self, key: &DbKey) -> Result<()> {
-        self.entry()?
+impl SecretStore for OsKeychain {
+    fn store(&self, account: &str, key: &DbKey) -> Result<()> {
+        Self::entry(account)?
             .set_secret(key.as_bytes())
-            .context("saving the key to the OS keychain")
+            .context("saving the key to the system keychain")
     }
 
-    /// `Ok(None)` when no key is stored for this account.
-    pub fn load(&self) -> Result<Option<DbKey>> {
-        match self.entry()?.get_secret() {
+    fn load(&self, account: &str) -> Result<Option<DbKey>> {
+        match Self::entry(account)?.get_secret() {
             Ok(mut bytes) => {
                 let key = DbKey::from_bytes(&bytes);
                 bytes.zeroize();
                 key.map(Some)
             }
             Err(keyring::Error::NoEntry) => Ok(None),
-            Err(e) => Err(e).context("reading the key from the OS keychain"),
+            Err(e) => Err(e).context("reading the key from the system keychain"),
         }
     }
 
-    pub fn delete(&self) -> Result<()> {
-        match self.entry()?.delete_credential() {
+    fn delete(&self, account: &str) -> Result<()> {
+        match Self::entry(account)?.delete_credential() {
             Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-            Err(e) => Err(e).context("removing the key from the OS keychain"),
+            Err(e) => Err(e).context("removing the key from the system keychain"),
         }
+    }
+}
+
+/// An in-memory stand-in for the keychain, for tests.
+#[derive(Default)]
+pub struct MemorySecrets(pub(crate) std::sync::Mutex<std::collections::HashMap<String, DbKey>>);
+
+impl SecretStore for MemorySecrets {
+    fn store(&self, account: &str, key: &DbKey) -> Result<()> {
+        self.0
+            .lock()
+            .unwrap()
+            .insert(account.to_owned(), key.clone());
+        Ok(())
+    }
+
+    fn load(&self, account: &str) -> Result<Option<DbKey>> {
+        Ok(self.0.lock().unwrap().get(account).cloned())
+    }
+
+    fn delete(&self, account: &str) -> Result<()> {
+        self.0.lock().unwrap().remove(account);
+        Ok(())
     }
 }
 
@@ -116,13 +141,21 @@ mod tests {
     #[test]
     #[ignore]
     fn keychain_round_trip() {
-        let kc = Keychain::new("test-keychain-round-trip");
-        kc.delete().unwrap();
-        assert!(kc.load().unwrap().is_none());
+        round_trip(&OsKeychain, "test-keychain-round-trip");
+    }
+
+    #[test]
+    fn memory_secrets_round_trip() {
+        round_trip(&MemorySecrets::default(), "a");
+    }
+
+    fn round_trip(s: &dyn SecretStore, account: &str) {
+        s.delete(account).unwrap();
+        assert!(s.load(account).unwrap().is_none());
         let k = DbKey::generate();
-        kc.store(&k).unwrap();
-        assert_eq!(kc.load().unwrap().unwrap().as_bytes(), k.as_bytes());
-        kc.delete().unwrap();
-        assert!(kc.load().unwrap().is_none());
+        s.store(account, &k).unwrap();
+        assert_eq!(s.load(account).unwrap().unwrap().as_bytes(), k.as_bytes());
+        s.delete(account).unwrap();
+        assert!(s.load(account).unwrap().is_none());
     }
 }

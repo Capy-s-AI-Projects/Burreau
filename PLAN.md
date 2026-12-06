@@ -150,7 +150,10 @@ Two searches run side by side and their results are merged.
 ### a) Word search: SQLite FTS5
 - BM25 ranking, stemming ("went" ≈ "go" is *not* covered, but "walking" ≈ "walk" is), prefix
   matching for search-as-you-type, title matches boosted.
-- A small trigram index adds typo tolerance ("zooo", "sanctary") when exact matching finds little.
+- Typo tolerance ("zooo", "sanctary") when exact matching finds little: misspelt words are
+  compared (by shared letter triples) with the words the notes actually use, and the search runs
+  again with the closest ones. The word list is a small FTS5 index without positions; a full
+  trigram index was tried in M1 and dropped because it doubled the database size.
 
 ### b) Meaning search: static embeddings
 - **Model (chosen in M0):** Model2Vec `potion-base-32M`, keeping its first **256 dimensions**
@@ -291,11 +294,13 @@ notes        id (uuidv7) · title · body_md · created_at · updated_at · pinn
              · deleted_at · rev · device_id
 tags         id · name · colour
 note_tags    note_id · tag_id
-versions     note_id · rev · body_md · saved_at          -- history, thinned over time
+versions     note_id · rev · body_md · saved_at          -- earlier texts (the current one is only in notes):
+                                                          -- the last of each 5-minute window, thinned over time
                                                           -- (all for 1 day, hourly for a week, daily after)
 passages     note_id · idx · start · end · vec (int8 BLOB) · scale · model_id
 notes_fts    FTS5 index over title + body (external content, kept in sync by triggers)
-notes_tri    FTS5 trigram index (typo tolerance)
+notes_words  FTS5 word list without positions (typo tolerance); notes_vocab reads it
+tombstones   id · deleted_at · device_id                 -- deleted-forever notes, for a future sync
 meta         schema_version · embed_model_id · created_with_version
 ```
 Migrations are numbered and run at startup inside a transaction, after an automatic backup of the
@@ -328,7 +333,7 @@ Burreau/
 | # | Milestone | Done when |
 |---|---|---|
 | **M0** ✅ | **Spikes** (done 2026-12-06; results in [docs/M0.md](docs/M0.md)) | Embedding quality test passes (§3d); SQLCipher + FTS5 + keychain build and work on all 3 OSes; idle/background RAM measured in a bare Tauri window; date-parser crates evaluated |
-| M1 | Core library | Create/edit/delete/restore notes, encryption + key handling + recovery key, word search, version history, export/import; all with unit tests |
+| M1 ✅ | Core library (done 2026-12-06; see [docs/M1.md](docs/M1.md)) | Create/edit/delete/restore notes, encryption + key handling + recovery key, word search, version history, export/import; all with unit tests |
 | M2 | App shell | Search bar, list, editor, autosave, pins, tags, trash, light/dark, settings page |
 | M3 | Smart search | Embedding pipeline, hybrid ranking, *Related* labels, related-notes strip, date chips + calendar, tag mesh view |
 | M4 | Polish | Onboarding, quick capture, background/tray mode, history UI, backups, accessibility pass, performance budgets met |

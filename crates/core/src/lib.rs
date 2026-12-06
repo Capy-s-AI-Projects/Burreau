@@ -3,4 +3,37 @@
 
 pub mod db;
 pub mod embed;
+pub mod export;
 pub mod keys;
+pub mod notes;
+pub mod search;
+pub mod tags;
+pub mod text;
+pub mod vault;
+
+pub use notes::{DateField, DateRange, ListFilter, Note, NoteSummary, Store, VersionInfo};
+pub use search::{Hit, MatchKind, SearchQuery};
+pub use tags::{TagColour, TagInfo, TagRef};
+pub use vault::{Protection, Unlock, Vault};
+
+/// Errors the UI is expected to tell apart. Everything else is an `anyhow::Error` with context.
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("the key for these notes is wrong, or the file is damaged")]
+    WrongKey,
+    #[error("that passphrase is not right")]
+    WrongPassphrase,
+    #[error("that recovery key is not right")]
+    WrongRecoveryKey,
+    #[error("the key for these notes is not in the system keychain")]
+    KeyMissing,
+    #[error("note not found")]
+    NotFound,
+}
+
+/// Milliseconds since the Unix epoch, UTC. All timestamps in the core use this.
+pub type Millis = i64;
+
+pub(crate) fn now_ms() -> Millis {
+    chrono::Utc::now().timestamp_millis()
+}

@@ -1,5 +1,6 @@
 //! The encrypted SQLite database (SQLCipher). Every page is encrypted: notes, the search index and
-//! vectors alike.
+//! vectors alike. Migrations are numbered and run at open, in one transaction, after a backup copy
+//! of the (still encrypted) file.
 
 use std::path::Path;
 
@@ -9,8 +10,113 @@ use zeroize::Zeroizing;
 
 use crate::keys::DbKey;
 
-/// Opens (or creates) the database at `path` with a raw 256-bit key. Fails if the key is wrong.
+/// Schema migrations; migration `i` takes the schema from version `i` to `i + 1`.
+/// Never edit one that has shipped: add a new one.
+const MIGRATIONS: &[&str] = &[
+    // 1: notes, tags, history, passages, word-search indexes.
+    r#"
+    CREATE TABLE meta (
+        key   TEXT PRIMARY KEY,
+        value TEXT NOT NULL
+    );
+
+    CREATE TABLE notes (
+        rid        INTEGER PRIMARY KEY,         -- rowid for the search indexes
+        id         TEXT NOT NULL UNIQUE,        -- UUIDv7
+        title      TEXT NOT NULL,
+        body_md    TEXT NOT NULL,
+        created_at INTEGER NOT NULL,            -- unix ms, UTC
+        updated_at INTEGER NOT NULL,
+        pinned     INTEGER NOT NULL DEFAULT 0,  -- 0, or the pin order (higher = nearer the top)
+        archived   INTEGER NOT NULL DEFAULT 0,
+        deleted_at INTEGER,                     -- set while in the Trash
+        rev        INTEGER NOT NULL DEFAULT 1,
+        device_id  TEXT NOT NULL
+    );
+    CREATE INDEX notes_created ON notes(created_at);
+    CREATE INDEX notes_updated ON notes(updated_at);
+
+    CREATE TABLE tags (
+        id     INTEGER PRIMARY KEY,
+        name   TEXT NOT NULL UNIQUE COLLATE NOCASE,
+        colour TEXT
+    );
+    CREATE TABLE note_tags (
+        note_rid INTEGER NOT NULL REFERENCES notes(rid) ON DELETE CASCADE,
+        tag_id   INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
+        inline   INTEGER NOT NULL,              -- 1: written as #tag in the body; 0: added from the menu
+        PRIMARY KEY (note_rid, tag_id)
+    ) WITHOUT ROWID;
+    CREATE INDEX note_tags_tag ON note_tags(tag_id);
+
+    CREATE TABLE versions (
+        note_rid INTEGER NOT NULL REFERENCES notes(rid) ON DELETE CASCADE,
+        rev      INTEGER NOT NULL,
+        body_md  TEXT NOT NULL,
+        saved_at INTEGER NOT NULL,
+        PRIMARY KEY (note_rid, rev)
+    ) WITHOUT ROWID;
+
+    CREATE TABLE passages (
+        note_rid INTEGER NOT NULL REFERENCES notes(rid) ON DELETE CASCADE,
+        idx      INTEGER NOT NULL,
+        start    INTEGER NOT NULL,
+        end      INTEGER NOT NULL,
+        vec      BLOB NOT NULL,                 -- int8
+        scale    REAL NOT NULL,
+        model_id TEXT NOT NULL,
+        PRIMARY KEY (note_rid, idx)
+    ) WITHOUT ROWID;
+
+    -- Deleted-forever notes, kept so a future sync can pass the deletion on.
+    CREATE TABLE tombstones (
+        id         TEXT PRIMARY KEY,
+        deleted_at INTEGER NOT NULL,
+        device_id  TEXT NOT NULL
+    ) WITHOUT ROWID;
+
+    -- Word search: stemmed, ranked.
+    CREATE VIRTUAL TABLE notes_fts USING fts5(
+        title, body_md, content='notes', content_rowid='rid',
+        tokenize='porter unicode61 remove_diacritics 2'
+    );
+    -- The words as written, without positions: only its vocabulary is used, to correct typos.
+    CREATE VIRTUAL TABLE notes_words USING fts5(
+        title, body_md, content='notes', content_rowid='rid',
+        tokenize='unicode61 remove_diacritics 2', detail='none', columnsize=0
+    );
+    CREATE VIRTUAL TABLE notes_vocab USING fts5vocab(notes_words, 'row');
+
+    CREATE TRIGGER notes_ai AFTER INSERT ON notes BEGIN
+        INSERT INTO notes_fts(rowid, title, body_md) VALUES (new.rid, new.title, new.body_md);
+        INSERT INTO notes_words(rowid, title, body_md) VALUES (new.rid, new.title, new.body_md);
+    END;
+    CREATE TRIGGER notes_ad AFTER DELETE ON notes BEGIN
+        INSERT INTO notes_fts(notes_fts, rowid, title, body_md) VALUES ('delete', old.rid, old.title, old.body_md);
+        INSERT INTO notes_words(notes_words, rowid, title, body_md) VALUES ('delete', old.rid, old.title, old.body_md);
+    END;
+    CREATE TRIGGER notes_au AFTER UPDATE OF title, body_md ON notes BEGIN
+        INSERT INTO notes_fts(notes_fts, rowid, title, body_md) VALUES ('delete', old.rid, old.title, old.body_md);
+        INSERT INTO notes_words(notes_words, rowid, title, body_md) VALUES ('delete', old.rid, old.title, old.body_md);
+        INSERT INTO notes_fts(rowid, title, body_md) VALUES (new.rid, new.title, new.body_md);
+        INSERT INTO notes_words(rowid, title, body_md) VALUES (new.rid, new.title, new.body_md);
+    END;
+    "#,
+];
+
+/// The schema version this build writes.
+pub const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
+
+/// Opens (or creates) the database at `path` with a raw 256-bit key and brings its schema up to
+/// date. Fails if the key is wrong.
 pub fn open(path: &Path, key: &DbKey) -> Result<Connection> {
+    let mut conn = open_raw(path, key)?;
+    migrate(&mut conn, path)?;
+    Ok(conn)
+}
+
+/// Opens without migrating.
+pub fn open_raw(path: &Path, key: &DbKey) -> Result<Connection> {
     let conn = Connection::open(path).with_context(|| format!("opening {}", path.display()))?;
     // A raw key skips SQLCipher's own key derivation: the key is already random.
     let pragma = Zeroizing::new(format!(
@@ -25,7 +131,7 @@ pub fn open(path: &Path, key: &DbKey) -> Result<Connection> {
         })
         .is_err()
     {
-        bail!("the database key is wrong or the file is damaged");
+        bail!(crate::Error::WrongKey);
     }
     conn.execute_batch(
         "PRAGMA journal_mode = WAL;
@@ -36,18 +142,54 @@ pub fn open(path: &Path, key: &DbKey) -> Result<Connection> {
     Ok(conn)
 }
 
+fn migrate(conn: &mut Connection, path: &Path) -> Result<()> {
+    let current: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    if current > SCHEMA_VERSION {
+        bail!(
+            "this notes file was written by a newer version of Burreau (schema {current}, this \
+             version knows {SCHEMA_VERSION}); please update the app"
+        );
+    }
+    if current == SCHEMA_VERSION {
+        return Ok(());
+    }
+    if current > 0 {
+        backup_before_migration(conn, path, current)?;
+    }
+    let tx = conn.transaction()?;
+    for (i, sql) in MIGRATIONS.iter().enumerate().skip(current as usize) {
+        tx.execute_batch(sql)
+            .with_context(|| format!("schema migration {}", i + 1))?;
+    }
+    tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// Copies the encrypted file to `<name>.before-v<N>.bak` next to it.
+fn backup_before_migration(conn: &Connection, path: &Path, from: i64) -> Result<()> {
+    conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")?;
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(".before-v{}.bak", from + 1));
+    let dest = path.with_file_name(name);
+    std::fs::copy(path, &dest).with_context(|| format!("backing up to {}", dest.display()))?;
+    Ok(())
+}
+
 /// Versions of SQLite and SQLCipher compiled in, and whether FTS5 (with the trigram tokenizer) is
 /// available.
 pub fn build_info(conn: &Connection) -> Result<BuildInfo> {
     let sqlite: String = conn.query_row("SELECT sqlite_version()", [], |r| r.get(0))?;
     let sqlcipher: String = conn.query_row("PRAGMA cipher_version", [], |r| r.get(0))?;
-    let fts5 = conn
-        .execute_batch("CREATE VIRTUAL TABLE temp.__probe USING fts5(x, tokenize='trigram'); DROP TABLE temp.__probe;")
+    let fts5_trigram = conn
+        .execute_batch(
+            "CREATE VIRTUAL TABLE temp.__probe USING fts5(x, tokenize='trigram'); DROP TABLE temp.__probe;",
+        )
         .is_ok();
     Ok(BuildInfo {
         sqlite,
         sqlcipher,
-        fts5_trigram: fts5,
+        fts5_trigram,
     })
 }
 
@@ -71,19 +213,13 @@ mod tests {
             let conn = open(&path, &key).unwrap();
             let info = build_info(&conn).unwrap();
             assert!(info.fts5_trigram, "{info:?}");
-            conn.execute_batch(
-                "CREATE TABLE notes(id INTEGER PRIMARY KEY, title TEXT, body TEXT);
-                 CREATE VIRTUAL TABLE notes_fts USING fts5(title, body, content='notes', content_rowid='id',
-                     tokenize='porter unicode61');
-                 CREATE VIRTUAL TABLE notes_tri USING fts5(title, body, content='notes', content_rowid='id',
-                     tokenize='trigram');
-                 INSERT INTO notes(id, title, body) VALUES (1, 'Today I went to the zoo', 'Saw the red pandas sleeping');
-                 INSERT INTO notes_fts(rowid, title, body) SELECT id, title, body FROM notes;
-                 INSERT INTO notes_tri(rowid, title, body) SELECT id, title, body FROM notes;
-                 PRAGMA wal_checkpoint(TRUNCATE);",
+            conn.execute(
+                "INSERT INTO notes(id, title, body_md, created_at, updated_at, device_id)
+                 VALUES ('a', 'Today I went to the zoo', 'Saw the red pandas sleeping', 0, 0, 'd')",
+                [],
             )
             .unwrap();
-            // Stemming: "sleep" finds "sleeping".
+            // Stemming: "sleep" finds "sleeping" (kept in sync by the triggers).
             let hit: i64 = conn
                 .query_row(
                     "SELECT rowid FROM notes_fts WHERE notes_fts MATCH 'sleep'",
@@ -92,26 +228,53 @@ mod tests {
                 )
                 .unwrap();
             assert_eq!(hit, 1);
-            // Trigram: substring match for typo tolerance.
-            let hit: i64 = conn
+            // The unstemmed vocabulary, for typo correction.
+            let n: i64 = conn
                 .query_row(
-                    "SELECT rowid FROM notes_tri WHERE notes_tri MATCH 'pand'",
+                    "SELECT count(*) FROM notes_vocab WHERE term IN ('pandas', 'sleeping')",
                     [],
                     |r| r.get(0),
                 )
                 .unwrap();
-            assert_eq!(hit, 1);
+            assert_eq!(n, 2);
+            conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);")
+                .unwrap();
         }
         // Nothing readable on disk.
         let raw = std::fs::read(&path).unwrap();
         assert!(!raw.windows(5).any(|w| w == b"panda"));
         assert!(!raw.starts_with(b"SQLite format 3"));
-        // Wrong key is refused; right key works again.
-        assert!(open(&path, &DbKey::generate()).is_err());
+        // Wrong key is refused, with the typed error; right key works again.
+        let err = open(&path, &DbKey::generate()).unwrap_err();
+        assert!(matches!(
+            err.downcast_ref::<crate::Error>(),
+            Some(crate::Error::WrongKey)
+        ));
         let conn = open(&path, &key).unwrap();
         let n: i64 = conn
             .query_row("SELECT count(*) FROM notes", [], |r| r.get(0))
             .unwrap();
         assert_eq!(n, 1);
+    }
+
+    #[test]
+    fn newer_schema_is_refused_and_older_is_backed_up() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("notes.db");
+        let key = DbKey::generate();
+        {
+            let conn = open(&path, &key).unwrap();
+            conn.pragma_update(None, "user_version", SCHEMA_VERSION + 1)
+                .unwrap();
+        }
+        let err = open(&path, &key).unwrap_err().to_string();
+        assert!(err.contains("newer version"), "{err}");
+
+        // Pretend the file is at an older (non-zero) version with an empty migration pending:
+        // set user_version back and check a backup appears. Migration 1 can't be re-run on an
+        // existing schema, so only the backup step is exercised here.
+        let conn = open_raw(&path, &key).unwrap();
+        backup_before_migration(&conn, &path, 1).unwrap();
+        assert!(dir.path().join("notes.db.before-v2.bak").exists());
     }
 }
