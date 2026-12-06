@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#F6EBD7"/>
+      <stop offset="1" stop-color="#EAD6B4"/>
+    </linearGradient>
+    <linearGradient id="door" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#7A4A2A"/>
+      <stop offset="1" stop-color="#5A3219"/>
+    </linearGradient>
+  </defs>
+  <rect x="64" y="64" width="896" height="896" rx="200" fill="url(#bg)"/>
+  <!-- the hill the burrow is dug into -->
+  <path d="M64 700 Q512 520 960 700 V760 Q960 960 760 960 H264 Q64 960 64 760 Z" fill="#C9A77A"/>
+  <!-- the round doorway -->
+  <path d="M332 820 V560 A180 180 0 0 1 692 560 V820 Z" fill="url(#door)"/>
+  <path d="M332 820 V560 A180 180 0 0 1 692 560 V820" fill="none" stroke="#3F2312" stroke-width="22"/>
+  <line x1="512" y1="390" x2="512" y2="820" stroke="#3F2312" stroke-width="10" opacity=".35"/>
+  <circle cx="600" cy="640" r="22" fill="#E8B04A"/>
+  <rect x="292" y="808" width="440" height="34" rx="17" fill="#3F2312"/>
+</svg>

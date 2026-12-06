@@ -9,3 +9,5 @@ node_modules/
 *.db-wal
 *.db-shm
 /spikes/*/gen/
+/src-tauri/gen/schemas/
+/.claude/

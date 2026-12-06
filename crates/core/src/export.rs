@@ -27,7 +27,8 @@ use crate::{Error, Millis, tags};
 pub const IMPORT_MAX_BYTES: u64 = 10 * 1024 * 1024;
 const IMPORT_EXTENSIONS: [&str; 3] = ["md", "markdown", "txt"];
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ImportReport {
     pub imported: usize,
     /// Files that were not imported, with the reason.

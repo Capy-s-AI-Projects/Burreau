@@ -28,7 +28,8 @@ pub struct Store {
 }
 
 /// A whole note.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Note {
     pub id: String,
     pub title: String,
@@ -42,7 +43,8 @@ pub struct Note {
 }
 
 /// A note as shown in the list.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct NoteSummary {
     pub id: String,
     pub title: String,
@@ -55,7 +57,8 @@ pub struct NoteSummary {
 }
 
 /// One entry in a note's history.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct VersionInfo {
     pub rev: i64,
     pub saved_at: Millis,
@@ -63,7 +66,8 @@ pub struct VersionInfo {
     pub chars: usize,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum DateField {
     #[default]
     Created,
@@ -71,14 +75,16 @@ pub enum DateField {
 }
 
 /// A date filter: `start <= t < end`, either side open.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct DateRange {
     pub start: Option<Millis>,
     pub end: Option<Millis>,
     pub field: DateField,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct ListFilter {
     /// Notes must have all of these tags.
     pub tags: Vec<String>,

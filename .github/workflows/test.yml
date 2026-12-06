@@ -49,6 +49,35 @@ jobs:
           sudo apt-get update -q && sudo apt-get install -yq gnome-keyring dbus-x11
           dbus-run-session -- sh -c "echo -n ci | gnome-keyring-daemon --unlock --components=secrets >/dev/null && cargo test -p burreau-core --lib -- --ignored keychain"
 
+  ui:
+    name: Interface (type check and build)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run check
+      - run: npm run build
+
+  app:
+    name: App (macOS)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: npm ci
+      - run: npm run build
+      - name: Build and test the Tauri app
+        run: cargo test -p burreau-app
+
   audit:
     runs-on: ubuntu-latest
     permissions:

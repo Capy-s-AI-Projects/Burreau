@@ -29,7 +29,8 @@ const TYPO_MIN_LEN: usize = 4;
 /// Words of context in a snippet.
 const SNIPPET_WORDS: usize = 16;
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct SearchQuery {
     pub text: String,
     /// Notes must have all of these tags.
@@ -39,7 +40,8 @@ pub struct SearchQuery {
     pub limit: Option<usize>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub enum MatchKind {
     /// No search text: the note just passed the filters.
     Filter,
@@ -49,7 +51,8 @@ pub enum MatchKind {
     Typo,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Hit {
     pub note: NoteSummary,
     /// Text around the match, with [`MARK_START`]/[`MARK_END`] around matched words.

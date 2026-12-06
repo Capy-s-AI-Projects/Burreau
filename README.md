@@ -4,15 +4,16 @@
 the note that says "Today I went to the zoo". Search "zoo last summer" and it also knows when.
 Everything stays on your computer, encrypted. *Say it like "burrow".*
 
-> Burreau is an AI-built project: it is planned and written with Claude Code. It is at the very
-> start: nothing is usable yet. The plan and what is done so far are in [`PLAN.md`](PLAN.md).
+> Burreau is an AI-built project: it is planned and written with Claude Code. It is early: the
+> app runs from source, but there is no release yet and search by meaning is still to come. The plan and what is done so far are in [`PLAN.md`](PLAN.md).
 
 ## Status
 
-Milestones **M0** (de-risking spikes, [`docs/M0.md`](docs/M0.md)) and **M1** (the core library:
+Milestones **M0** (de-risking spikes, [`docs/M0.md`](docs/M0.md)), **M1** (the core library:
 encrypted storage, keys, notes, tags, history, word search, Markdown export and import,
-[`docs/M1.md`](docs/M1.md)) are done. Next is M2, the app itself. There is no app to download
-yet.
+[`docs/M1.md`](docs/M1.md)) and **M2** (the app shell: search bar, list, live-Markdown editor,
+autosave, pins, tags, Trash, light/dark, settings, [`docs/M2.md`](docs/M2.md)) are done. Next is
+M3, search by meaning and by date. There is no app to download yet.
 
 What is planned for v0.1 (see [`PLAN.md`](PLAN.md) for the details):
 
@@ -29,11 +30,30 @@ What is planned for v0.1 (see [`PLAN.md`](PLAN.md) for the details):
 
 ## Build from source
 
-You need [Rust](https://rustup.rs) (1.88 or newer). For now there is only the core library:
+You need [Rust](https://rustup.rs) (1.88 or newer) and [Node.js](https://nodejs.org) (22 or newer),
+plus the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) for your OS.
+
+Run the app (your notes go in the app's data folder; set `BURREAU_DATA_DIR` to use another):
+
+```bash
+npm install
+npm run tauri dev
+```
+
+Work on the interface in a browser, against an in-memory stand-in for the core (add `?mock=new`
+for first run, `?mock=passphrase` for the unlock screen; the passphrase is `test`):
+
+```bash
+npm run dev
+```
+
+Tests and checks:
 
 ```bash
 scripts/fetch-model.sh
 cargo test -p burreau-core
+cargo test -p burreau-app
+npm run check
 ```
 
 Save and search timings at 10 000 notes:

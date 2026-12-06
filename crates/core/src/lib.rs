@@ -14,7 +14,8 @@ pub mod vault;
 pub use notes::{DateField, DateRange, ListFilter, Note, NoteSummary, Store, VersionInfo};
 pub use search::{Hit, MatchKind, SearchQuery};
 pub use tags::{TagColour, TagInfo, TagRef};
-pub use vault::{Protection, Unlock, Vault};
+pub use export::ImportReport;
+pub use vault::{Mode, Protection, Unlock, Vault};
 
 /// Errors the UI is expected to tell apart. Everything else is an `anyhow::Error` with context.
 #[derive(Debug, thiserror::Error)]

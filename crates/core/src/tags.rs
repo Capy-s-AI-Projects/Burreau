@@ -57,7 +57,8 @@ impl TagColour {
 }
 
 /// A tag on a note.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct TagRef {
     pub name: String,
     pub colour: Option<TagColour>,
@@ -67,7 +68,8 @@ pub struct TagRef {
 }
 
 /// A tag with the number of notes that have it (not counting the Trash).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct TagInfo {
     pub name: String,
     pub colour: Option<TagColour>,
