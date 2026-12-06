@@ -25,7 +25,10 @@ zoo". It should be light enough to leave running all day without noticing it.
 | Name | **Burreau** (pronounced like "burrow"; see §11) | Confirmed by you |
 | Repo visibility | Public | Confirmed by you |
 | Licence | MIT | Confirmed by you |
-| Languages | English only in v1 (`potion-base-8M`); a "search in [language]" option may come later | Confirmed by you |
+| Languages | English only in v1; a "search in [language]" option may come later | Confirmed by you |
+| Embedding model | `potion-base-32M` truncated to 256 dimensions, table stored as int8 (M0: 88.3 % top-5; the 8M model scored 81.7 %) | Confirmed by you after M0 |
+| Background RAM | One process; closed-to-tray budget raised to < 35 MB (M0 measured ~33 MB; < 25 MB would need a separate tray helper) | Confirmed by you after M0 |
+| Date parsing | Hand-written parser in the core (M0: no crate handles "last summer", "in march", "before june") | Decided in M0 |
 | Organising | Coloured tags you can create and filter by, plus a playful **tag mesh** view (§2); no folders | Confirmed by you |
 
 The remaining open question (code signing) is in §12.
@@ -44,7 +47,7 @@ The remaining open question (code signing) is in §12.
 | Editor | CodeMirror 6 with "live" Markdown styling | Fast with long notes, Markdown is the stored format (portable, diff-friendly), and formatting shows as you type: `**bold**` becomes **bold** and the marks hide when the cursor leaves. Users never need to know Markdown; a small selection bubble offers bold / italic / link / checklist. |
 | Database | SQLite via `rusqlite`, built with **SQLCipher** | One file, transactional, fast. SQLCipher encrypts every page (notes, search index and vectors alike). |
 | Text search | SQLite **FTS5** (BM25 ranking, Unicode + Porter stemming, prefix matching) | Built in, tiny, instant. |
-| Meaning search | **Model2Vec static embeddings** (`potion-base-8M`) via the `model2vec-rs` crate | See §3: about 30 MB on disk (less when quantised), no neural network at runtime, microseconds per note. |
+| Meaning search | **Model2Vec static embeddings** (`potion-base-32M`, first 256 dimensions) via the `model2vec-rs` crate | See §3: about 16 MB on disk as int8, no neural network at runtime, microseconds per note. |
 | Key storage | `keyring` crate (macOS Keychain, Windows Credential Manager, Linux Secret Service) | No password prompt by default, and the key never sits in a file. |
 | Crypto | `argon2` (passphrase mode), `chacha20poly1305` (backup files, later sync), `zeroize` | Small, audited, pure-Rust crates. |
 
@@ -150,8 +153,10 @@ Two searches run side by side and their results are merged.
 - A small trigram index adds typo tolerance ("zooo", "sanctary") when exact matching finds little.
 
 ### b) Meaning search: static embeddings
-- **Model:** Model2Vec `potion-base-8M`: about 7.5 M parameters, **256 dimensions, ~30 MB as
-  float32** (about 8 MB if stored as int8). It is distilled from a sentence-transformer, but at
+- **Model (chosen in M0):** Model2Vec `potion-base-32M`, keeping its first **256 dimensions**
+  (they are PCA components, so this is a PCA reduction and scored the same as all 512 in M0). The
+  table is converted to int8 at build time: **~16 MB**. The originally planned `potion-base-8M`
+  scored 81.7 % top-5, below the 85 % target; see [docs/M0.md](docs/M0.md). It is distilled from a sentence-transformer, but at
   runtime it is only a lookup table: each word piece maps to a vector and a text's vector is
   their average. No neural network runs, so it is extremely fast (thousands of sentences a second
   on one CPU core) and needs no GPU or ML runtime.
@@ -210,8 +215,9 @@ No syntax to learn. The search bar recognises date phrases and turns them into a
   ever wrongly read as a month, it is visible and one click to undo. Bare words like "may",
   "march" or "sun" only become dates when the context is clear ("in may", "may 2025").
 - Ambiguous ranges ("last summer" in December) pick the most recent past match.
-- Parsing lives in the Rust core with its own test table. A small hand-written parser is
-  preferred; existing crates (`chrono-english`, `two_timer`) are to be evaluated in M0.
+- Parsing lives in the Rust core with its own test table: a small hand-written parser. M0
+  evaluated `two_timer`, `chrono-english` and `interim`; none handles seasons, "in march",
+  "before june" or finding a date inside other words (docs/M0.md §3).
 - Search results with a date filter can be grouped by day/month headers.
 
 ---
@@ -224,12 +230,12 @@ Measured on an Apple-silicon Mac and a mid-range Windows laptop; checked in CI w
 |---|---|
 | Launch to typing | < 500 ms |
 | RAM, window open, idle | < 90 MB total (most of it is the OS web view) |
-| RAM, **running in background** (window closed to tray) | < 25 MB: the web view is destroyed when the window closes and recreated on open |
+| RAM, **running in background** (window closed to tray) | < 35 MB: the web view is destroyed when the window closes and recreated on open (M0: ~33 MB; WebKit stays loaded in the process) |
 | CPU when idle | ~0 %: no polling, no timers while hidden, file/DB work only on events |
 | Search (10k notes / 100k notes) | < 50 ms / < 150 ms |
 | Keystroke to screen | < 16 ms (one frame) |
 | Save | debounced 500 ms, in a transaction; re-embed 2 s after typing stops |
-| Installer size | < 30 MB including the model |
+| Installer size | < 35 MB including the ~16 MB model |
 | Database size | roughly 2–3× the raw text |
 
 Techniques: the model is loaded lazily and unloaded when idle; the note list is virtualised (only
@@ -321,7 +327,7 @@ Burreau/
 
 | # | Milestone | Done when |
 |---|---|---|
-| **M0** | **Spikes** (de-risk first; results in [docs/M0.md](docs/M0.md)) | Embedding quality test passes (§3d); SQLCipher + FTS5 + keychain build and work on all 3 OSes; idle/background RAM measured in a bare Tauri window; date-parser crates evaluated |
+| **M0** ✅ | **Spikes** (done 2026-12-06; results in [docs/M0.md](docs/M0.md)) | Embedding quality test passes (§3d); SQLCipher + FTS5 + keychain build and work on all 3 OSes; idle/background RAM measured in a bare Tauri window; date-parser crates evaluated |
 | M1 | Core library | Create/edit/delete/restore notes, encryption + key handling + recovery key, word search, version history, export/import; all with unit tests |
 | M2 | App shell | Search bar, list, editor, autosave, pins, tags, trash, light/dark, settings page |
 | M3 | Smart search | Embedding pipeline, hybrid ranking, *Related* labels, related-notes strip, date chips + calendar, tag mesh view |
