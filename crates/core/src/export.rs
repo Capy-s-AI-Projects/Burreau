@@ -408,7 +408,7 @@ mod tests {
         let zip_path = dir.path().join("export.zip");
         assert_eq!(a.store.export_all(&zip_path).unwrap(), 2);
         let mut zip = zip::ZipArchive::new(std::fs::File::open(&zip_path).unwrap()).unwrap();
-        let mut names: Vec<String> = zip.file_names().map(String::from).collect();
+        let mut names: Vec<String> = zip.file_names().map(|n| n.unwrap().into_owned()).collect();
         names.sort();
         assert!(
             names[0].starts_with("Burreau export 2026-") && names[0].ends_with("/Groceries.md"),
