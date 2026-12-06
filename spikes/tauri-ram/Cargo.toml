@@ -1,0 +1,18 @@
+[package]
+name = "tauri-ram-spike"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# M0 spike (PLAN.md §9): RAM of a bare Tauri window, open and closed to the tray.
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

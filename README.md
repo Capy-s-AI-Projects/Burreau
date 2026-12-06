@@ -1,0 +1,46 @@
+# Burreau
+
+**Private notes that you can find by meaning.** Search "animal sanctuary trip" and Burreau finds
+the note that says "Today I went to the zoo". Search "zoo last summer" and it also knows when.
+Everything stays on your computer, encrypted. *Say it like "burrow".*
+
+> Burreau is an AI-built project: it is planned and written with Claude Code. It is at the very
+> start: nothing is usable yet. The plan and what is done so far are in [`PLAN.md`](PLAN.md).
+
+## Status
+
+Milestone **M0** (de-risking spikes) is under way. Its measurements are in
+[`docs/M0.md`](docs/M0.md). There is no app to download yet.
+
+What is planned for v0.1 (see [`PLAN.md`](PLAN.md) for the details):
+
+- **Find by meaning as well as words.** Word search and meaning search run side by side; notes
+  found only by meaning are marked *Related*. A small embedding model ships inside the app, so
+  nothing is ever sent anywhere.
+- **Find by date without syntax.** "notes from march", "meeting before june" or "yesterday" turn
+  into a date chip you can adjust or remove.
+- **Open → type.** Autosave, automatic titles, no folders. Coloured tags you can filter by, and a
+  playful tag mesh that maps your notes by meaning.
+- **Private.** One encrypted database (SQLCipher); the key lives in your OS keychain, or behind a
+  passphrase if you prefer. A recovery key is shown once at setup. No telemetry, no network calls.
+- **Light.** A Tauri app (the OS's own web view, not a bundled browser) with a Rust core.
+
+## Build from source
+
+You need [Rust](https://rustup.rs) (1.88 or newer). For now there is only the core library:
+
+```bash
+scripts/fetch-model.sh
+cargo test -p burreau-core
+```
+
+The M0 numbers can be reproduced with:
+
+```bash
+scripts/fetch-model.sh potion-base-32M
+cargo run --release -p burreau-core --example m0 potion-base-32M --dims=256
+```
+
+## Licence
+
+[MIT](LICENSE).

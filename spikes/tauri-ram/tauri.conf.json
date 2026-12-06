@@ -1,0 +1,11 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "tauri-ram-spike",
+  "identifier": "app.burreau.spike",
+  "build": { "frontendDist": "dist" },
+  "app": {
+    "windows": [{ "label": "main", "title": "Burreau RAM spike", "width": 900, "height": 600 }],
+    "security": { "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'" }
+  },
+  "bundle": { "active": false, "icon": ["icons/icon.png"] }
+}

@@ -1,0 +1,20 @@
+[workspace]
+resolver = "3"
+members = ["crates/core"]
+exclude = ["spikes"]
+
+[workspace.package]
+version = "0.0.1"
+edition = "2024"
+license = "MIT"
+repository = "https://github.com/Capy-s-AI-Projects/Burreau"
+rust-version = "1.88"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+
+# Embedding and SQLCipher are hot paths even in tests; keep debug builds usable.
+[profile.dev.package."*"]
+opt-level = 3

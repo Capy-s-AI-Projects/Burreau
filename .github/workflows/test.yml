@@ -1,0 +1,61 @@
+name: Test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  core:
+    name: Core (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      BURREAU_REQUIRE_MODEL: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Cache the embedding model
+        uses: actions/cache@v4
+        with:
+          path: models/potion-base-32M
+          key: model-potion-base-32M-${{ hashFiles('models/checksums.txt') }}
+
+      - name: Fetch the embedding model
+        shell: bash
+        run: scripts/fetch-model.sh potion-base-32M
+
+      - name: Unit and quality tests
+        run: cargo test -p burreau-core -- --nocapture
+
+      # The keychain test touches the real OS credential store, so it is opt-in (ignored) locally.
+      - name: OS keychain (macOS, Windows)
+        if: runner.os != 'Linux'
+        run: cargo test -p burreau-core --lib -- --ignored keychain
+
+      - name: OS keychain (Linux Secret Service)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q && sudo apt-get install -yq gnome-keyring dbus-x11
+          dbus-run-session -- sh -c "echo -n ci | gnome-keyring-daemon --unlock --components=secrets >/dev/null && cargo test -p burreau-core --lib -- --ignored keychain"
+
+  audit:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      checks: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: rustsec/audit-check@v2
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
