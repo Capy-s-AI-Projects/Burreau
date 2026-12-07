@@ -335,7 +335,7 @@ Burreau/
 | **M0** ✅ | **Spikes** (done 2026-12-06; results in [docs/M0.md](docs/M0.md)) | Embedding quality test passes (§3d); SQLCipher + FTS5 + keychain build and work on all 3 OSes; idle/background RAM measured in a bare Tauri window; date-parser crates evaluated |
 | M1 ✅ | Core library (done 2026-12-06; see [docs/M1.md](docs/M1.md)) | Create/edit/delete/restore notes, encryption + key handling + recovery key, word search, version history, export/import; all with unit tests |
 | M2 ✅ | App shell (done 2026-12-06; see [docs/M2.md](docs/M2.md)) | Search bar, list, editor, autosave, pins, tags, trash, light/dark, settings page |
-| M3 | Smart search | Embedding pipeline, hybrid ranking, *Related* labels, related-notes strip, date chips + calendar, tag mesh view |
+| M3 ✅ | Smart search (done 2026-12-07; see [docs/M3.md](docs/M3.md)) | Embedding pipeline, hybrid ranking, *Related* labels, related-notes strip, date chips + calendar, tag mesh view |
 | M4 | Polish | Onboarding, quick capture, background/tray mode, history UI, backups, accessibility pass, performance budgets met |
 | M5 | Release v0.1 | README (org template, vibe-coded notice), screenshots, docs, GitHub Actions builds for 3 OSes, first Release |
 

@@ -4,8 +4,8 @@
 use std::path::PathBuf;
 
 use burreau_core::{
-    Error, Hit, ImportReport, ListFilter, Mode, Note, NoteSummary, Protection, SearchQuery, Store, TagColour,
-    TagInfo, Unlock,
+    DateField, Error, Hit, ImportReport, ListFilter, Mesh, Mode, Note, NoteSummary, ParsedQuery,
+    Protection, SearchQuery, Store, TagColour, TagInfo, Unlock,
 };
 use serde::{Deserialize, Serialize};
 use tauri::State;
@@ -31,13 +31,19 @@ impl From<anyhow::Error> for CmdError {
             Some(Error::NotFound) => "notFound",
             None => "other",
         };
-        Self { kind, message: format!("{e:#}") }
+        Self {
+            kind,
+            message: format!("{e:#}"),
+        }
     }
 }
 
 impl CmdError {
     fn locked() -> Self {
-        Self { kind: "locked", message: "the notes are locked".into() }
+        Self {
+            kind: "locked",
+            message: "the notes are locked".into(),
+        }
     }
 }
 
@@ -49,11 +55,20 @@ fn with_store<T>(state: &AppState, f: impl FnOnce(&mut Store) -> anyhow::Result<
     Ok(f(store)?)
 }
 
-/// Housekeeping after unlocking: empty old Trash, thin old history. Failures are not fatal.
-fn opened(state: &AppState, mut store: Store) {
+/// Housekeeping after unlocking: empty old Trash, thin old history, embed what is pending.
+/// Failures are not fatal.
+pub(crate) fn opened(state: &AppState, mut store: Store) {
     let _ = store.purge_old_trash();
     let _ = store.thin_versions();
     *state.store.lock().unwrap_or_else(|p| p.into_inner()) = Some(store);
+    state.meaning.changed_now();
+}
+
+/// Like [`with_store`], for changes to note text: they are embedded once the user pauses.
+fn changing<T>(state: &AppState, f: impl FnOnce(&mut Store) -> anyhow::Result<T>) -> Res<T> {
+    let out = with_store(state, f)?;
+    state.meaning.changed();
+    Ok(out)
 }
 
 // ---- vault ----------------------------------------------------------------------------------
@@ -65,6 +80,8 @@ pub struct AppStatus {
     vault: &'static str,
     unlocked: bool,
     version: &'static str,
+    /// Whether the embedding model is there (meaning search and related notes).
+    meaning: bool,
 }
 
 #[tauri::command(async)]
@@ -77,8 +94,17 @@ pub fn app_status(state: State<'_, AppState>) -> Res<AppStatus> {
             Mode::Passphrase => "passphrase",
         }
     };
-    let unlocked = state.store.lock().unwrap_or_else(|p| p.into_inner()).is_some();
-    Ok(AppStatus { vault, unlocked, version: env!("CARGO_PKG_VERSION") })
+    let unlocked = state
+        .store
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .is_some();
+    Ok(AppStatus {
+        vault,
+        unlocked,
+        version: env!("CARGO_PKG_VERSION"),
+        meaning: state.meaning.available(),
+    })
 }
 
 fn protection(passphrase: Option<String>) -> Protection {
@@ -97,13 +123,22 @@ pub fn create_vault(state: State<'_, AppState>, passphrase: Option<String>) -> R
 }
 
 #[derive(Deserialize)]
-#[serde(rename_all = "camelCase", rename_all_fields = "camelCase", tag = "method")]
+#[serde(
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    tag = "method"
+)]
 pub enum UnlockArgs {
     Keychain,
-    Passphrase { passphrase: String },
+    Passphrase {
+        passphrase: String,
+    },
     /// After losing the passphrase or the keychain entry. Sets up new protection: the new
     /// passphrase if given, the keychain otherwise.
-    RecoveryKey { recovery_key: String, new_passphrase: Option<String> },
+    RecoveryKey {
+        recovery_key: String,
+        new_passphrase: Option<String>,
+    },
 }
 
 #[tauri::command(async)]
@@ -114,10 +149,15 @@ pub fn unlock(state: State<'_, AppState>, args: UnlockArgs) -> Res<()> {
             let p = Zeroizing::new(passphrase);
             state.vault.open(Unlock::Passphrase(&p))?
         }
-        UnlockArgs::RecoveryKey { recovery_key, new_passphrase } => {
+        UnlockArgs::RecoveryKey {
+            recovery_key,
+            new_passphrase,
+        } => {
             let r = Zeroizing::new(recovery_key);
             let key = state.vault.key(Unlock::RecoveryKey(&r))?;
-            state.vault.set_protection(&key, protection(new_passphrase))?;
+            state
+                .vault
+                .set_protection(&key, protection(new_passphrase))?;
             Store::open(&state.vault.db_path(), &key)?
         }
     };
@@ -168,9 +208,42 @@ pub fn list_notes(state: State<'_, AppState>, filter: ListFilter) -> Res<Vec<Not
     with_store(&state, |s| s.list(&filter))
 }
 
+/// Word and meaning search. The model is fetched before taking the store, so loading it (once,
+/// about a tenth of a second) doesn't hold up the indexer.
 #[tauri::command(async)]
 pub fn search(state: State<'_, AppState>, query: SearchQuery) -> Res<Vec<Hit>> {
-    with_store(&state, |s| s.search(&query))
+    let emb = state.meaning.get();
+    with_store(&state, |s| s.search_hybrid(&query, emb.as_deref()))
+}
+
+/// Splits a date phrase off the search text ("zoo last summer" → "zoo" + Jun–Aug).
+#[tauri::command(async)]
+pub fn parse_query(text: String) -> ParsedQuery {
+    burreau_core::parse_query(&text, burreau_core::now_ms())
+}
+
+/// Up to three notes close in meaning to this one.
+#[tauri::command(async)]
+pub fn related(state: State<'_, AppState>, id: String) -> Res<Vec<Hit>> {
+    with_store(&state, |s| s.related(&id, 3))
+}
+
+/// Notes per day for the calendar.
+#[tauri::command(async)]
+pub fn day_counts(
+    state: State<'_, AppState>,
+    field: DateField,
+    start: i64,
+    end: i64,
+) -> Res<Vec<(String, u32)>> {
+    with_store(&state, |s| s.day_counts(field, start, end))
+}
+
+#[tauri::command(async)]
+pub fn mesh(state: State<'_, AppState>) -> Res<Mesh> {
+    let mesh = with_store(&state, |s| s.mesh());
+    crate::meaning::release_memory(); // the layout's working memory
+    mesh
 }
 
 #[tauri::command(async)]
@@ -180,12 +253,12 @@ pub fn get_note(state: State<'_, AppState>, id: String) -> Res<Option<Note>> {
 
 #[tauri::command(async)]
 pub fn create_note(state: State<'_, AppState>, body: String) -> Res<Note> {
-    with_store(&state, |s| s.create_note(&body))
+    changing(&state, |s| s.create_note(&body))
 }
 
 #[tauri::command(async)]
 pub fn update_body(state: State<'_, AppState>, id: String, body: String) -> Res<Note> {
-    with_store(&state, |s| s.update_body(&id, &body))
+    changing(&state, |s| s.update_body(&id, &body))
 }
 
 #[tauri::command(async)]
@@ -206,7 +279,7 @@ pub fn trash_note(state: State<'_, AppState>, id: String) -> Res<()> {
 
 #[tauri::command(async)]
 pub fn restore_note(state: State<'_, AppState>, id: String) -> Res<()> {
-    with_store(&state, |s| s.restore(&id))
+    changing(&state, |s| s.restore(&id))
 }
 
 #[tauri::command(async)]
@@ -242,7 +315,11 @@ pub fn remove_tag(state: State<'_, AppState>, id: String, name: String) -> Res<b
 }
 
 #[tauri::command(async)]
-pub fn set_tag_colour(state: State<'_, AppState>, name: String, colour: Option<TagColour>) -> Res<()> {
+pub fn set_tag_colour(
+    state: State<'_, AppState>,
+    name: String,
+    colour: Option<TagColour>,
+) -> Res<()> {
     with_store(&state, |s| s.set_tag_colour(&name, colour))
 }
 
@@ -263,7 +340,7 @@ pub fn export_all(state: State<'_, AppState>, path: PathBuf) -> Res<usize> {
 
 #[tauri::command(async)]
 pub fn import_paths(state: State<'_, AppState>, paths: Vec<PathBuf>) -> Res<ImportReport> {
-    with_store(&state, |s| {
+    changing(&state, |s| {
         let mut total = ImportReport::default();
         for p in &paths {
             let r = s.import_path(p)?;
@@ -282,9 +359,17 @@ mod tests {
     #[test]
     fn unlock_args_match_the_ui() {
         let parse = |s: &str| serde_json::from_str::<UnlockArgs>(s).unwrap();
-        assert!(matches!(parse(r#"{"method":"keychain"}"#), UnlockArgs::Keychain));
-        assert!(matches!(parse(r#"{"method":"passphrase","passphrase":"x"}"#), UnlockArgs::Passphrase { .. }));
+        assert!(matches!(
+            parse(r#"{"method":"keychain"}"#),
+            UnlockArgs::Keychain
+        ));
+        assert!(matches!(
+            parse(r#"{"method":"passphrase","passphrase":"x"}"#),
+            UnlockArgs::Passphrase { .. }
+        ));
         let r = parse(r#"{"method":"recoveryKey","recoveryKey":"AB","newPassphrase":null}"#);
-        assert!(matches!(r, UnlockArgs::RecoveryKey { recovery_key, new_passphrase: None } if recovery_key == "AB"));
+        assert!(
+            matches!(r, UnlockArgs::RecoveryKey { recovery_key, new_passphrase: None } if recovery_key == "AB")
+        );
     }
 }

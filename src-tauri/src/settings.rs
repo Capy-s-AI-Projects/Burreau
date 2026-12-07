@@ -20,7 +20,11 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { theme: "system".into(), font_size: 16, list_collapsed: false }
+        Self {
+            theme: "system".into(),
+            font_size: 16,
+            list_collapsed: false,
+        }
     }
 }
 
@@ -33,7 +37,10 @@ pub fn get_settings(state: State<'_, AppState>) -> Settings {
 }
 
 #[tauri::command]
-pub fn set_settings(state: State<'_, AppState>, mut settings: Settings) -> Result<Settings, CmdError> {
+pub fn set_settings(
+    state: State<'_, AppState>,
+    mut settings: Settings,
+) -> Result<Settings, CmdError> {
     if !["system", "light", "dark"].contains(&settings.theme.as_str()) {
         settings.theme = "system".into();
     }
@@ -42,8 +49,11 @@ pub fn set_settings(state: State<'_, AppState>, mut settings: Settings) -> Resul
         std::fs::create_dir_all(dir).map_err(anyhow::Error::from)?;
     }
     let tmp = state.settings_path.with_extension("json.tmp");
-    std::fs::write(&tmp, serde_json::to_vec_pretty(&settings).map_err(anyhow::Error::from)?)
-        .map_err(anyhow::Error::from)?;
+    std::fs::write(
+        &tmp,
+        serde_json::to_vec_pretty(&settings).map_err(anyhow::Error::from)?,
+    )
+    .map_err(anyhow::Error::from)?;
     std::fs::rename(&tmp, &state.settings_path).map_err(anyhow::Error::from)?;
     Ok(settings)
 }

@@ -25,6 +25,8 @@ pub struct Store {
     pub(crate) conn: Connection,
     device_id: String,
     clock: Box<dyn Fn() -> Millis + Send>,
+    /// Passage vectors in memory, loaded by the first meaning search.
+    pub(crate) vectors: Option<crate::meaning::VecIndex>,
 }
 
 /// A whole note.
@@ -115,6 +117,7 @@ impl Store {
             conn,
             device_id,
             clock: Box::new(crate::now_ms),
+            vectors: None,
         })
     }
 
@@ -362,6 +365,26 @@ impl Store {
         self.touch(rid)
     }
 
+    /// Notes per local day in `[start, end)` by created or edited date, for the calendar:
+    /// ("2026-12-06", 3) pairs, days without notes left out. Notes in the Trash don't count.
+    pub fn day_counts(
+        &self,
+        field: DateField,
+        start: Millis,
+        end: Millis,
+    ) -> Result<Vec<(String, u32)>> {
+        let col = match field {
+            DateField::Created => "created_at",
+            DateField::Updated => "updated_at",
+        };
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT date({col} / 1000, 'unixepoch', 'localtime') AS day, count(*) FROM notes
+             WHERE deleted_at IS NULL AND {col} >= ?1 AND {col} < ?2 GROUP BY day ORDER BY day"
+        ))?;
+        let rows = stmt.query_map([start, end], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
     /// Deletes a note and its history for good, leaving a tombstone for a future sync.
     pub fn delete_forever(&mut self, id: &str) -> Result<()> {
         let rid = self.rid(id)?;
@@ -374,6 +397,7 @@ impl Store {
         tx.execute("DELETE FROM notes WHERE rid = ?1", [rid])?;
         tags::delete_unused(&tx)?;
         tx.commit()?;
+        self.forget_vectors(rid);
         Ok(())
     }
 
@@ -825,5 +849,31 @@ pub(crate) mod tests {
             .map(|n| n.title)
             .collect();
         assert_eq!(got, ["second"]);
+    }
+
+    #[test]
+    fn day_counts_by_local_day() {
+        let mut t = TestStore::new();
+        let a = t.store.create_note("one").unwrap();
+        t.store.create_note("two").unwrap();
+        t.advance(2 * DAY);
+        t.store.create_note("three").unwrap();
+        let trashed = t.store.create_note("four").unwrap();
+        t.store.trash(&trashed.id).unwrap();
+        let counts = t
+            .store
+            .day_counts(DateField::Created, 0, Millis::MAX)
+            .unwrap();
+        assert_eq!(counts.iter().map(|c| c.1).collect::<Vec<_>>(), vec![2, 1]);
+        assert!(counts[0].0 < counts[1].0, "{counts:?}");
+        assert_eq!(counts[0].0.len(), 10, "YYYY-MM-DD");
+        // The window is [start, end).
+        let created = t.store.get(&a.id).unwrap().unwrap().created_at;
+        assert!(
+            t.store
+                .day_counts(DateField::Created, 0, created)
+                .unwrap()
+                .is_empty()
+        );
     }
 }

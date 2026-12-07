@@ -72,3 +72,46 @@ export function keyLines(key: string): string {
   for (let i = 0; i < groups.length; i += 4) lines.push(groups.slice(i, i + 4).join("-"));
   return lines.join("\n");
 }
+
+const DAY_MS = 86_400_000;
+
+function dayOf(ms: number): Date {
+  const d = new Date(ms);
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate());
+}
+
+function fmt(d: Date, withYear: boolean): string {
+  return d.toLocaleDateString(undefined, { day: "numeric", month: "short", ...(withYear ? { year: "numeric" } : {}) });
+}
+
+/** A date range for a chip: "5 Dec 2026", "Mar 2026", "2025", "1 Jun – 31 Aug 2026", "since 1 Jun 2026". */
+export function rangeLabel(r: { start: number | null; end: number | null }): string {
+  if (r.start === null && r.end === null) return "Any time";
+  if (r.start === null) return `until ${fmt(dayOf(r.end! - 1), true)}`;
+  if (r.end === null) return `since ${fmt(dayOf(r.start), true)}`;
+  const a = dayOf(r.start);
+  const last = dayOf(r.end - 1); // the end is exclusive
+  const nextDay = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1);
+  const firstOfMonth = a.getDate() === 1;
+  const lastOfMonth = nextDay(last).getDate() === 1;
+  if (a.getTime() === last.getTime()) return fmt(a, true);
+  if (firstOfMonth && lastOfMonth && a.getMonth() === 0 && last.getMonth() === 11 && a.getFullYear() === last.getFullYear()) {
+    return String(a.getFullYear());
+  }
+  const month = (d: Date, y: boolean) => d.toLocaleDateString(undefined, { month: "short", ...(y ? { year: "numeric" } : {}) });
+  if (firstOfMonth && lastOfMonth) {
+    if (a.getFullYear() === last.getFullYear() && a.getMonth() === last.getMonth()) return month(a, true);
+    return `${month(a, a.getFullYear() !== last.getFullYear())} – ${month(last, true)}`;
+  }
+  if (a.getFullYear() === last.getFullYear() && a.getMonth() === last.getMonth()) {
+    return `${a.getDate()}–${fmt(last, true)}`; // "13–25 Nov 2026"
+  }
+  return `${fmt(a, a.getFullYear() !== last.getFullYear())} – ${fmt(last, true)}`;
+}
+
+/** Local midnight at the start of the day containing `ms`. */
+export function startOfDay(ms: number): number {
+  return dayOf(ms).getTime();
+}
+
+export { DAY_MS };

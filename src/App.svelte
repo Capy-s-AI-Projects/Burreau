@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
 
+  import Mesh from "./components/Mesh.svelte";
   import NoteList from "./components/NoteList.svelte";
   import NoteView from "./components/NoteView.svelte";
   import Settings from "./components/Settings.svelte";
@@ -69,10 +70,14 @@
   <div class="shell" class:collapsed={app.settings.listCollapsed}>
     <TopBar />
     <div class="panes">
-      {#if !app.settings.listCollapsed}
-        <NoteList />
+      {#if app.meshOpen}
+        <Mesh />
+      {:else}
+        {#if !app.settings.listCollapsed}
+          <NoteList />
+        {/if}
+        <NoteView />
       {/if}
-      <NoteView />
     </div>
   </div>
   {#if app.settingsOpen}

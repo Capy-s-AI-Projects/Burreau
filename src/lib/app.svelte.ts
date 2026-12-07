@@ -1,8 +1,10 @@
 // The app's state and actions. Components read from `app` and call its methods; all talk to the
 // core goes through here.
 
-import { api, toCmdError } from "./api";
-import type { AppStatus, CmdError, Hit, Note, Settings, TagColour, TagInfo } from "./types";
+import { api, inTauri, toCmdError } from "./api";
+import type {
+  AppStatus, CmdError, DateField, DateMatch, DateRange, Hit, Note, Settings, TagColour, TagInfo,
+} from "./types";
 
 export type Row =
   | { kind: "note"; hit: Hit }
@@ -27,6 +29,18 @@ class App {
   tagFilters = $state<string[]>([]);
   trashView = $state(false);
   rows = $state<Row[]>([]);
+
+  /** A date phrase found in the query ("last summer"); its words are not searched for. */
+  date = $state<DateMatch | null>(null);
+  /** A phrase the user turned back into words (× on its chip), while it stays in the query. */
+  dateDismissed = $state<string | null>(null);
+  /** A range picked on the calendar; replaces any phrase. */
+  dateManual = $state<DateRange | null>(null);
+  /** Filter by the created or the edited date. */
+  dateField = $state<DateField>("created");
+  /** Notes close in meaning to the open one. */
+  related = $state<Hit[]>([]);
+  meshOpen = $state(false);
   /** The highlighted row (keyboard focus in the list). */
   cursor = $state(0);
   loading = $state(false);
@@ -61,6 +75,17 @@ class App {
     return this.note?.id ?? null;
   }
 
+  /** The date filter in force, if any. */
+  get range(): DateRange | null {
+    const r = this.dateManual ?? this.date?.range ?? null;
+    return r ? { ...r, field: this.dateField } : null;
+  }
+
+  /** Anything narrowing the list: words, tags or dates. */
+  get searching(): boolean {
+    return this.query.trim() !== "" || this.tagFilters.length > 0 || this.range !== null;
+  }
+
   // ---- start-up -------------------------------------------------------------------------------
 
   async start() {
@@ -80,6 +105,15 @@ class App {
       }
     }
     if (this.status.unlocked) await this.afterUnlock();
+    if (inTauri) {
+      // The indexer embedded notes: meaning results and related notes may have changed.
+      void import("@tauri-apps/api/event").then((m) => m.listen("notes-embedded", () => this.onEmbedded()));
+    }
+  }
+
+  private onEmbedded() {
+    if (this.query.trim() && !this.trashView) void this.refresh();
+    void this.loadRelated();
   }
 
   async afterUnlock() {
@@ -131,24 +165,46 @@ class App {
     return this.lastRefresh;
   }
 
+  /** Splits a date phrase off the query (unless dismissed or a calendar range is set). */
+  private async words(seq: number): Promise<string | null> {
+    const text = this.query;
+    if (this.dateDismissed && !text.toLowerCase().includes(this.dateDismissed)) this.dateDismissed = null;
+    if (this.dateManual || !text.trim() || this.trashView) {
+      this.date = null;
+      return text;
+    }
+    const parsed = await api.parseQuery(text);
+    if (seq !== this.searchSeq) return null;
+    if (parsed.date && parsed.date.phrase.toLowerCase() !== this.dateDismissed) {
+      this.date = parsed.date;
+      return parsed.text;
+    }
+    this.date = null;
+    return text;
+  }
+
   private async load() {
     const seq = ++this.searchSeq;
     this.loading = true;
     try {
       let rows: Row[];
+      const text = await this.words(seq);
+      if (text === null) return; // a newer search has started
+      const range = this.range;
       if (this.trashView) {
         const list = await api.listNotes({ trash: true });
         rows = list.map((note) => ({ kind: "note", hit: { note, snippet: note.preview, score: 0, kind: "filter" } }));
-      } else if (!this.query.trim() && this.tagFilters.length === 0) {
+      } else if (!text.trim() && this.tagFilters.length === 0 && !range) {
         const list = await api.listNotes({ limit: LIST_LIMIT });
         rows = list.map((note) => ({ kind: "note", hit: { note, snippet: note.preview, score: 0, kind: "filter" } }));
       } else {
-        const hits = await api.search({ text: this.query, tags: this.tagFilters, limit: 200 });
+        // Keep a trailing space: it tells the core the last word is finished.
+        const hits = await api.search({ text, tags: this.tagFilters, range, limit: 200 });
         rows = hits.map((hit) => ({ kind: "note", hit }));
       }
       if (seq !== this.searchSeq) return; // a newer search has started
       if (!this.trashView && this.query.trim()) rows.push({ kind: "create", text: this.query.trim() });
-      if (!this.trashView && this.trashCount > 0 && !this.query.trim() && this.tagFilters.length === 0) {
+      if (!this.trashView && this.trashCount > 0 && !this.searching) {
         rows.push({ kind: "trash", count: this.trashCount });
       }
       this.rows = rows;
@@ -157,6 +213,55 @@ class App {
       if (seq === this.searchSeq) this.showError(e);
     } finally {
       if (seq === this.searchSeq) this.loading = false;
+    }
+  }
+
+  // ---- dates ----------------------------------------------------------------------------------
+
+  /** × on the date chip: a phrase goes back to being words; a calendar range goes away. */
+  dismissDate() {
+    if (this.dateManual) this.dateManual = null;
+    else if (this.date) this.dateDismissed = this.date.phrase.toLowerCase();
+    this.cursor = 0;
+    void this.refresh();
+  }
+
+  /** A range picked on the calendar. The phrase it replaces leaves the search box. */
+  setDateRange(range: DateRange | null) {
+    if (this.date) {
+      const q = this.query;
+      this.query = `${q.slice(0, this.date.start)} ${q.slice(this.date.end)}`.split(/\s+/).filter(Boolean).join(" ");
+      this.date = null;
+    }
+    this.dateManual = range;
+    this.cursor = 0;
+    void this.refresh();
+  }
+
+  setDateField(field: DateField) {
+    this.dateField = field;
+    void this.refresh();
+  }
+
+  private clearDates() {
+    this.date = null;
+    this.dateDismissed = null;
+    this.dateManual = null;
+  }
+
+  // ---- related notes and the mesh -------------------------------------------------------------
+
+  async loadRelated() {
+    const n = this.note;
+    if (!n || n.deletedAt || !this.status?.meaning) {
+      this.related = [];
+      return;
+    }
+    try {
+      const hits = await api.related(n.id);
+      if (this.note?.id === n.id) this.related = hits;
+    } catch {
+      this.related = []; // not worth an error message
     }
   }
 
@@ -197,6 +302,7 @@ class App {
     this.trashView = on;
     this.query = "";
     this.tagFilters = [];
+    this.clearDates();
     this.cursor = 0;
     this.note = null;
     await this.refresh();
@@ -210,9 +316,18 @@ class App {
     await this.closeCurrent();
     try {
       this.note = await api.getNote(id);
+      void this.loadRelated();
     } catch (e) {
       this.showError(e);
     }
+  }
+
+  /** Opens a note picked outside the list (the map, related notes) and highlights its row. */
+  async show(id: string) {
+    this.meshOpen = false;
+    const i = this.rows.findIndex((r) => r.kind === "note" && r.hit.note.id === id);
+    if (i >= 0) this.cursor = i;
+    await this.open(id);
   }
 
   /** Saves the open note, and forgets it if it was left empty. */
@@ -228,6 +343,7 @@ class App {
       }
     }
     this.note = null;
+    this.related = [];
   }
 
   async createNote(text = "") {
@@ -239,7 +355,9 @@ class App {
       this.freshId = note.id;
       this.query = "";
       this.tagFilters = [];
+      this.clearDates();
       this.trashView = false;
+      this.meshOpen = false;
       this.cursor = 0;
       this.note = note;
       await this.refresh();

@@ -102,6 +102,13 @@ const MIGRATIONS: &[&str] = &[
         INSERT INTO notes_words(rowid, title, body_md) VALUES (new.rid, new.title, new.body_md);
     END;
     "#,
+    // 2: meaning search. Passages remember a hash of the text they were embedded from, so an
+    // edit only re-embeds the passages it changed; a note is pending while embedded_rev != rev.
+    r#"
+    ALTER TABLE passages ADD COLUMN hash INTEGER NOT NULL DEFAULT 0;
+    ALTER TABLE notes ADD COLUMN embedded_rev INTEGER NOT NULL DEFAULT -1;
+    CREATE INDEX notes_pending ON notes(rid) WHERE embedded_rev != rev;
+    "#,
 ];
 
 /// The schema version this build writes.
@@ -143,6 +150,11 @@ pub fn open_raw(path: &Path, key: &DbKey) -> Result<Connection> {
 }
 
 fn migrate(conn: &mut Connection, path: &Path) -> Result<()> {
+    migrate_to(conn, path, SCHEMA_VERSION)
+}
+
+/// Brings the schema up to `target` (tests use it to make files of older versions).
+pub(crate) fn migrate_to(conn: &mut Connection, path: &Path, target: i64) -> Result<()> {
     let current: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     if current > SCHEMA_VERSION {
         bail!(
@@ -150,18 +162,23 @@ fn migrate(conn: &mut Connection, path: &Path) -> Result<()> {
              version knows {SCHEMA_VERSION}); please update the app"
         );
     }
-    if current == SCHEMA_VERSION {
+    if current >= target {
         return Ok(());
     }
     if current > 0 {
         backup_before_migration(conn, path, current)?;
     }
     let tx = conn.transaction()?;
-    for (i, sql) in MIGRATIONS.iter().enumerate().skip(current as usize) {
+    for (i, sql) in MIGRATIONS
+        .iter()
+        .enumerate()
+        .take(target as usize)
+        .skip(current as usize)
+    {
         tx.execute_batch(sql)
             .with_context(|| format!("schema migration {}", i + 1))?;
     }
-    tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+    tx.pragma_update(None, "user_version", target)?;
     tx.commit()?;
     Ok(())
 }
@@ -269,12 +286,36 @@ mod tests {
         }
         let err = open(&path, &key).unwrap_err().to_string();
         assert!(err.contains("newer version"), "{err}");
+    }
 
-        // Pretend the file is at an older (non-zero) version with an empty migration pending:
-        // set user_version back and check a backup appears. Migration 1 can't be re-run on an
-        // existing schema, so only the backup step is exercised here.
-        let conn = open_raw(&path, &key).unwrap();
-        backup_before_migration(&conn, &path, 1).unwrap();
+    #[test]
+    fn version_1_files_are_upgraded_after_a_backup() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("notes.db");
+        let key = DbKey::generate();
+        {
+            let mut conn = open_raw(&path, &key).unwrap();
+            migrate_to(&mut conn, &path, 1).unwrap();
+            conn.execute(
+                "INSERT INTO notes(id, title, body_md, created_at, updated_at, rev, device_id)
+                 VALUES ('a', 'Zoo', 'Zoo', 1, 1, 1, 'd')",
+                [],
+            )
+            .unwrap();
+        }
+        let conn = open(&path, &key).unwrap();
         assert!(dir.path().join("notes.db.before-v2.bak").exists());
+        let v: i64 = conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(v, SCHEMA_VERSION);
+        let pending: i64 = conn
+            .query_row(
+                "SELECT count(*) FROM notes WHERE embedded_rev != rev",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(pending, 1, "existing notes wait to be embedded");
     }
 }

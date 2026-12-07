@@ -216,6 +216,15 @@
     </div>
 
     <Editor id={note.id} readonly={inTrash} />
+    {#if app.related.length && !inTrash}
+      <nav class="related" aria-label="Related notes">
+        <span class="label"><Icon name="sparkle" size={12} /> Related</span>
+        {#each app.related as r, i (r.note.id)}
+          {#if i > 0}<span class="dot" aria-hidden="true">·</span>{/if}
+          <button title={r.snippet} onclick={() => app.show(r.note.id)}>{r.note.title || "Untitled"}</button>
+        {/each}
+      </nav>
+    {/if}
   {:else}
     <div class="empty">
       <p>
@@ -236,6 +245,43 @@
     display: flex;
     flex-direction: column;
     background: var(--bg);
+  }
+
+  .related {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    padding: 8px 22px 10px;
+    border-top: 1px solid var(--line);
+    font-size: 12.5px;
+    color: var(--faint);
+    white-space: nowrap;
+    overflow: hidden;
+  }
+
+  .related .label {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+  }
+
+  .related button {
+    border: 0;
+    background: none;
+    padding: 0;
+    color: var(--muted);
+    font-size: inherit;
+    min-width: 0;
+    max-width: 30ch;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .related button:hover {
+    color: var(--accent);
+    text-decoration: underline;
   }
 
   .head {

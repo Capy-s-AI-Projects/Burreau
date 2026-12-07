@@ -1,10 +1,15 @@
-//! Word search: SQLite FTS5 with BM25 ranking, stemming and search-as-you-type prefixes, title
-//! matches weighted up. When that finds little, misspelt words are matched against the words the
-//! notes actually use ("sanctary" → "sanctuary") and the search runs again. Meaning search joins
-//! in M3.
+//! Search. Words: SQLite FTS5 with BM25 ranking, stemming and search-as-you-type prefixes, title
+//! matches weighted up; when that finds little, misspelt words are matched against the words the
+//! notes actually use ("sanctary" → "sanctuary") and the search runs again. Meaning: the query's
+//! vector against every passage (see `meaning`). The two lists are merged by Reciprocal Rank
+//! Fusion (PLAN.md §3c); notes found only by meaning are labelled Related.
+
+use std::collections::{HashMap, HashSet};
 
 use anyhow::Result;
 use rusqlite::types::Value;
+
+use crate::embed::Embedder;
 
 use crate::notes::{
     DateRange, ListFilter, NoteSummary, SUMMARY_SELECT, Store, push_filters, summary_from_row,
@@ -29,6 +34,28 @@ const TYPO_MIN_LEN: usize = 4;
 /// Words of context in a snippet.
 const SNIPPET_WORDS: usize = 16;
 
+/// Reciprocal Rank Fusion constant: a note at rank r in a list scores 1 / (RRF_K + r).
+const RRF_K: f64 = 60.0;
+/// The meaning list counts a little less than the word list, so exact words stay on top.
+const MEANING_WEIGHT: f64 = 0.8;
+/// Notes compared by meaning (best passages first) before filtering.
+const MEANING_CANDIDATES: usize = 300;
+/// A word match also counts as close in meaning from this similarity on.
+const MEANING_SUPPORT_MIN: f32 = 0.25;
+/// A note found only by meaning needs at least this similarity, and only the best few are shown.
+/// Tuned on the quality set (docs/M3.md): 0.20 and 3 keep 86.7 % of the right notes in the top 5
+/// with 2.8 Related results per query; a rule relative to the best match lost right notes
+/// without removing much noise.
+pub const RELATED_MIN: f32 = 0.20;
+const RELATED_MAX: usize = 3;
+/// A pinned note moves up about as much as two places near the top.
+const PINNED_BOOST: f64 = 0.0006;
+/// Related notes under a note: at least this similar. On the quality set, pairs a person would
+/// call related scored 0.44–0.67 and unrelated best neighbours 0.20–0.30 (docs/M3.md).
+pub const SIMILAR_NOTE_MIN: f32 = 0.40;
+/// Characters of a Related snippet.
+const RELATED_SNIPPET: usize = 160;
+
 #[derive(Clone, Debug, Default, serde::Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct SearchQuery {
@@ -49,6 +76,8 @@ pub enum MatchKind {
     Words,
     /// Its words match allowing for typos.
     Typo,
+    /// Only its meaning matches.
+    Related,
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
@@ -88,7 +117,141 @@ fn trigrams(word: &str) -> Vec<String> {
 }
 
 impl Store {
+    /// Word search only (no model needed).
     pub fn search(&self, q: &SearchQuery) -> Result<Vec<Hit>> {
+        Ok(self.word_search(q)?.into_iter().map(|(_, h)| h).collect())
+    }
+
+    /// Word and meaning search, merged. Without a model (or before notes are embedded) this is
+    /// the word search.
+    pub fn search_hybrid(&mut self, q: &SearchQuery, emb: Option<&Embedder>) -> Result<Vec<Hit>> {
+        let limit = q.limit.unwrap_or(50);
+        let words = self.word_search(q)?;
+        let Some(emb) = emb else {
+            return Ok(words.into_iter().map(|(_, h)| h).collect());
+        };
+        let text = meaning_text(&q.text);
+        if text.is_empty() {
+            return Ok(words.into_iter().map(|(_, h)| h).collect());
+        }
+        let meaning = self.meaning_matches(emb, &text, MEANING_CANDIDATES)?;
+        let rank_m: HashMap<i64, (usize, f32)> = meaning
+            .iter()
+            .enumerate()
+            .map(|(i, m)| (m.rid, (i, m.score)))
+            .collect();
+        let rrf = |rank: usize| 1.0 / (RRF_K + rank as f64 + 1.0);
+
+        let mut fused: Vec<(f64, Hit)> = Vec::new();
+        let mut seen = HashSet::new();
+        for (i, (rid, mut hit)) in words.into_iter().enumerate() {
+            let mut score = rrf(i);
+            if let Some(&(r, sim)) = rank_m.get(&rid)
+                && sim >= MEANING_SUPPORT_MIN
+            {
+                score += MEANING_WEIGHT * rrf(r);
+            }
+            if hit.note.pinned {
+                score += PINNED_BOOST;
+            }
+            hit.score = score;
+            seen.insert(rid);
+            fused.push((score, hit));
+        }
+
+        // Notes found only by meaning: the closest few, if close enough.
+        let related: Vec<(usize, &crate::meaning::Match)> = meaning
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| !seen.contains(&m.rid) && m.score >= RELATED_MIN)
+            .take(RELATED_MAX)
+            .collect();
+        let rids: Vec<i64> = related.iter().map(|(_, m)| m.rid).collect();
+        let mut notes = self.summaries_for(&rids, &q.tags, q.range.as_ref())?;
+        for (rank, m) in related {
+            let Some(note) = notes.remove(&m.rid) else {
+                continue; // filtered out, in the Trash, or gone
+            };
+            let snippet = self
+                .passage_line(m.rid, m.passage, RELATED_SNIPPET)?
+                .unwrap_or_else(|| note.preview.clone());
+            let mut score = MEANING_WEIGHT * rrf(rank);
+            if note.pinned {
+                score += PINNED_BOOST;
+            }
+            fused.push((
+                score,
+                Hit {
+                    note,
+                    snippet,
+                    score,
+                    kind: MatchKind::Related,
+                },
+            ));
+        }
+
+        // Ties (common in RRF) go to the more recently edited note.
+        fused.sort_by(|a, b| {
+            b.0.total_cmp(&a.0)
+                .then(b.1.note.updated_at.cmp(&a.1.note.updated_at))
+        });
+        fused.truncate(limit);
+        Ok(fused.into_iter().map(|(_, h)| h).collect())
+    }
+
+    /// Notes closest in meaning to note `id`, for the strip under it (not in the Trash).
+    pub fn related(&mut self, id: &str, n: usize) -> Result<Vec<Hit>> {
+        let rid = self.rid(id)?;
+        let close: Vec<_> = self
+            .similar_notes(rid, n * 4)?
+            .into_iter()
+            .filter(|m| m.score >= SIMILAR_NOTE_MIN)
+            .collect();
+        let rids: Vec<i64> = close.iter().map(|m| m.rid).collect();
+        let mut notes = self.summaries_for(&rids, &[], None)?;
+        Ok(close
+            .into_iter()
+            .filter_map(|m| {
+                let note = notes.remove(&m.rid)?;
+                Some(Hit {
+                    snippet: note.preview.clone(),
+                    note,
+                    score: f64::from(m.score),
+                    kind: MatchKind::Related,
+                })
+            })
+            .take(n)
+            .collect())
+    }
+
+    /// Summaries of the notes in `rids` that pass the filters and are not in the Trash.
+    fn summaries_for(
+        &self,
+        rids: &[i64],
+        tags: &[String],
+        range: Option<&DateRange>,
+    ) -> Result<HashMap<i64, NoteSummary>> {
+        if rids.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let marks = vec!["?"; rids.len()].join(",");
+        let mut sql = format!(
+            "SELECT {SUMMARY_SELECT} FROM notes n WHERE n.rid IN ({marks}) AND n.deleted_at IS NULL"
+        );
+        let mut args: Vec<Value> = rids.iter().map(|&r| r.into()).collect();
+        push_filters(&mut sql, &mut args, tags, range);
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(args), |r| summary_from_row(r, 0))?;
+        let mut out = HashMap::new();
+        for row in rows {
+            let (rid, mut note) = row?;
+            note.tags = tags::of_note(&self.conn, rid)?;
+            out.insert(rid, note);
+        }
+        Ok(out)
+    }
+
+    fn word_search(&self, q: &SearchQuery) -> Result<Vec<(i64, Hit)>> {
         let limit = q.limit.unwrap_or(50);
         let words = words_of(&q.text);
         if words.is_empty() {
@@ -98,31 +261,36 @@ impl Store {
                 limit: Some(limit),
                 ..Default::default()
             };
-            return Ok(self
+            return self
                 .list(&filter)?
                 .into_iter()
-                .map(|note| Hit {
-                    snippet: note.preview.clone(),
-                    note,
-                    score: 0.0,
-                    kind: MatchKind::Filter,
+                .map(|note| {
+                    Ok((
+                        self.rid(&note.id)?,
+                        Hit {
+                            snippet: note.preview.clone(),
+                            note,
+                            score: 0.0,
+                            kind: MatchKind::Filter,
+                        },
+                    ))
                 })
-                .collect());
+                .collect();
         }
         let last_is_prefix = !q.text.ends_with(char::is_whitespace);
         let mut hits = self.word_hits(&fts_query(&words, last_is_prefix), q, limit)?;
         if hits.len() < TYPO_FALLBACK_BELOW
             && words.iter().any(|w| w.chars().count() >= TYPO_MIN_LEN)
         {
-            let seen: Vec<String> = hits.iter().map(|h| h.note.id.clone()).collect();
+            let seen: Vec<i64> = hits.iter().map(|h| h.0).collect();
             let more = self.typo_hits(&words, q, limit)?;
-            hits.extend(more.into_iter().filter(|h| !seen.contains(&h.note.id)));
+            hits.extend(more.into_iter().filter(|h| !seen.contains(&h.0)));
             hits.truncate(limit);
         }
         Ok(hits)
     }
 
-    fn word_hits(&self, fts: &str, q: &SearchQuery, limit: usize) -> Result<Vec<Hit>> {
+    fn word_hits(&self, fts: &str, q: &SearchQuery, limit: usize) -> Result<Vec<(i64, Hit)>> {
         let mut sql = format!(
             "SELECT {SUMMARY_SELECT}, bm25(notes_fts, {TITLE_WEIGHT}, 1.0),
                     snippet(notes_fts, 1, char(2), char(3), '…', {SNIPPET_WORDS})
@@ -141,19 +309,27 @@ impl Store {
         for row in rows {
             let (rid, mut note, bm25, snippet) = row?;
             note.tags = tags::of_note(&self.conn, rid)?;
-            out.push(Hit {
-                note,
-                snippet: one_line(&snippet),
-                score: -bm25,
-                kind: MatchKind::Words,
-            });
+            out.push((
+                rid,
+                Hit {
+                    note,
+                    snippet: one_line(&snippet),
+                    score: -bm25,
+                    kind: MatchKind::Words,
+                },
+            ));
         }
         Ok(out)
     }
 
     /// Corrects each word against the notes' own vocabulary, then runs the word search with the
     /// corrections.
-    fn typo_hits(&self, words: &[String], q: &SearchQuery, limit: usize) -> Result<Vec<Hit>> {
+    fn typo_hits(
+        &self,
+        words: &[String],
+        q: &SearchQuery,
+        limit: usize,
+    ) -> Result<Vec<(i64, Hit)>> {
         let mut groups = Vec::with_capacity(words.len());
         for w in words {
             let len = w.chars().count();
@@ -169,7 +345,7 @@ impl Store {
             groups.push(format!("({})", alts.join(" OR ")));
         }
         let mut hits = self.word_hits(&groups.join(" AND "), q, limit)?;
-        for h in &mut hits {
+        for (_, h) in &mut hits {
             h.kind = MatchKind::Typo;
         }
         Ok(hits)
@@ -201,6 +377,20 @@ impl Store {
         scored.truncate(TYPO_ALTERNATIVES);
         Ok(scored.into_iter().map(|(_, t)| t).collect())
     }
+}
+
+/// What meaning search embeds: the query without an unfinished last word too short to mean
+/// anything yet ("zo" while typing "zoo").
+fn meaning_text(text: &str) -> String {
+    let mut words: Vec<&str> = text.split_whitespace().collect();
+    if !text.ends_with(char::is_whitespace)
+        && words
+            .last()
+            .is_some_and(|w| w.chars().filter(|c| c.is_alphanumeric()).count() < 3)
+    {
+        words.pop();
+    }
+    words.join(" ")
 }
 
 fn one_line(s: &str) -> String {

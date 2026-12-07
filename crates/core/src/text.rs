@@ -39,6 +39,24 @@ pub fn preview_of(body: &str, max: usize) -> String {
     )
 }
 
+/// Any slice of Markdown as one plain line of at most `max` characters (code fences dropped).
+pub fn plain_line(md: &str, max: usize) -> String {
+    let parts: Vec<String> = md
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with("```"))
+        .map(|l| plain_inline(strip_block_marker(l)))
+        .collect();
+    truncate(
+        &parts
+            .join(" ")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" "),
+        max,
+    )
+}
+
 fn strip_block_marker(line: &str) -> &str {
     let mut l = line;
     loop {

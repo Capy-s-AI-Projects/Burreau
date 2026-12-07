@@ -25,15 +25,18 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
-      - name: Cache the embedding model
+      - name: Cache the embedding models
         uses: actions/cache@v4
         with:
-          path: models/potion-base-32M
-          key: model-potion-base-32M-${{ hashFiles('models/checksums.txt') }}
+          path: |
+            models/potion-base-32M
+            models/potion-base-32M-256d-int8
+          key: models-32M-${{ hashFiles('models/checksums.txt') }}
 
-      - name: Fetch the embedding model
+      # The full model for the quality test, and the app's 256-dimension int8 copy of it.
+      - name: Fetch and build the embedding models
         shell: bash
-        run: scripts/fetch-model.sh potion-base-32M
+        run: scripts/fetch-model.sh --app
 
       - name: Unit and quality tests
         run: cargo test -p burreau-core -- --nocapture
@@ -73,6 +76,16 @@ jobs:
           cache: npm
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      - name: Cache the embedding models
+        uses: actions/cache@v4
+        with:
+          path: |
+            models/potion-base-32M
+            models/potion-base-32M-256d-int8
+          key: models-32M-${{ hashFiles('models/checksums.txt') }}
+      # The app bundles the model, so it must exist to build.
+      - name: Fetch and build the app's model
+        run: scripts/fetch-model.sh --app
       - run: npm ci
       - run: npm run build
       - name: Build and test the Tauri app

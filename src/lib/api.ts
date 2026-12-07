@@ -2,8 +2,8 @@
 // answers instead; it is never part of a production build.
 
 import type {
-  AppStatus, CmdError, Hit, ImportReport, ListFilter, Note, NoteSummary, SearchQuery, Settings, TagColour,
-  TagInfo, UnlockArgs,
+  AppStatus, CmdError, DateField, Hit, ImportReport, ListFilter, Mesh, Note, NoteSummary, ParsedQuery, SearchQuery,
+  Settings, TagColour, TagInfo, UnlockArgs,
 } from "./types";
 
 type Invoke = (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
@@ -48,6 +48,11 @@ export const api = {
 
   listNotes: (filter: ListFilter) => call<NoteSummary[]>("list_notes", { filter }),
   search: (query: SearchQuery) => call<Hit[]>("search", { query }),
+  parseQuery: (text: string) => call<ParsedQuery>("parse_query", { text }),
+  related: (id: string) => call<Hit[]>("related", { id }),
+  dayCounts: (field: DateField, start: number, end: number) =>
+    call<[string, number][]>("day_counts", { field, start, end }),
+  mesh: () => call<Mesh>("mesh"),
   getNote: (id: string) => call<Note | null>("get_note", { id }),
   createNote: (body: string) => call<Note>("create_note", { body }),
   updateBody: (id: string, body: string) => call<Note>("update_body", { id, body }),

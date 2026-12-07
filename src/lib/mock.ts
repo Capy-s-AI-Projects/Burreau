@@ -5,7 +5,7 @@
 // URL options: ?mock=new (first run), ?mock=passphrase (locked, passphrase "test"),
 // ?mock=empty (unlocked, no notes). Default: unlocked with sample notes.
 
-import type { Hit, Note, NoteSummary, TagColour, TagInfo, TagRef } from "./types";
+import type { DateRange, Hit, Note, NoteSummary, TagColour, TagInfo, TagRef } from "./types";
 
 const DAY = 86_400_000;
 const mode = new URLSearchParams(location.search).get("mock") ?? "";
@@ -80,6 +80,15 @@ function seed() {
     "Gift for Tom\n\nHe's into vinyl and coffee. Maybe a hand grinder or a Bowie record.",
   ];
   samples.forEach((b, i) => make(b, now - (samples.length - i) * 3 * DAY));
+  const older = [
+    ["Barbecue at Sam's\n\nBring the halloumi and the folding chairs. #family", 170],
+    ["Safari park ideas\n\nLongleat or Woburn: both have lions and a drive-through.", 150],
+    ["Car making a weird noise\n\nSqueal from the front left when braking. Book the garage.", 120],
+    ["Holiday budget\n\nFlights 300, hotel 600, spending money 400. #money", 95],
+    ["Bread maker\n\nManual is in the drawer under the oven. Program 3 is wholemeal.", 60],
+    ["Hiring plan #work\n\nTwo engineers in Q1, one designer in Q2.", 45],
+  ] as const;
+  for (const [b, days] of older) make(b, now - days * DAY);
   const g = [...notes.values()].find((n) => n.title === "Groceries");
   if (g) g.pinned = (++pinCounter) > 0;
   const old = make("Old meeting notes\n\nNothing important.", now - 40 * DAY);
@@ -113,6 +122,53 @@ function snippet(body: string, ws: string[]): string {
   return (at > 40 ? "…" : "") + out;
 }
 
+const SYNONYMS: Record<string, string[]> = {
+  animal: ["zoo", "safari", "pandas"], animals: ["zoo", "safari"], sanctuary: ["zoo", "safari"],
+  baking: ["sourdough", "bread"], bread: ["sourdough"], money: ["budget", "finance"], vehicle: ["car", "brakes"],
+  job: ["interview", "hiring"], trip: ["zoo", "safari", "helvellyn"],
+};
+
+function inRange(n: Note, r: DateRange | null | undefined): boolean {
+  if (!r) return true;
+  const t = r.field === "updated" ? n.updatedAt : n.createdAt;
+  return (r.start === null || t >= r.start) && (r.end === null || t < r.end);
+}
+
+const MONTHS = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"];
+
+/** A few phrases, enough to work on the date chip in a browser; the real parser is in the core. */
+function mockParse(text: string) {
+  const day = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const now = new Date();
+  const today = day(now);
+  const patterns: [RegExp, () => [number | null, number | null]][] = [
+    [/\byesterday\b/i, () => [today - DAY, today]],
+    [/\btoday\b/i, () => [today, today + DAY]],
+    [/\blast week\b/i, () => { const mon = today - ((now.getDay() + 6) % 7) * DAY; return [mon - 7 * DAY, mon]; }],
+    [/\blast month\b/i, () => [new Date(now.getFullYear(), now.getMonth() - 1, 1).getTime(), new Date(now.getFullYear(), now.getMonth(), 1).getTime()]],
+    [/\blast summer\b/i, () => { const y = now.getMonth() >= 8 ? now.getFullYear() : now.getFullYear() - 1; return [new Date(y, 5, 1).getTime(), new Date(y, 8, 1).getTime()]; }],
+    [new RegExp(`\\b(?:in|from) (${MONTHS.join("|")})\\b`, "i"), () => [0, 0]],
+    [/\b(20\d\d)\b/, () => [0, 0]],
+  ];
+  for (const [re, f] of patterns) {
+    const m = re.exec(text);
+    if (!m) continue;
+    let [start, end] = f();
+    if (re.source.includes("january")) {
+      const mi = MONTHS.indexOf(m[1].toLowerCase());
+      const y = mi <= now.getMonth() ? now.getFullYear() : now.getFullYear() - 1;
+      start = new Date(y, mi, 1).getTime();
+      end = new Date(y, mi + 1, 1).getTime();
+    } else if (re.source.includes("20")) {
+      start = new Date(Number(m[1]), 0, 1).getTime();
+      end = new Date(Number(m[1]) + 1, 0, 1).getTime();
+    }
+    const rest = (text.slice(0, m.index) + " " + text.slice(m.index + m[0].length)).split(/\s+/).filter(Boolean).join(" ");
+    return { text: rest, date: { range: { start, end, field: "created" }, phrase: m[0], start: m.index, end: m.index + m[0].length } };
+  }
+  return { text: text.trim(), date: null };
+}
+
 function need<T>(v: T | undefined): T {
   if (v === undefined) throw { kind: "notFound", message: "note not found" };
   return v;
@@ -127,7 +183,8 @@ const delay = (ms: number) => new Promise((r) => setTimeout(r, ms));
 export async function invoke(cmd: string, a: Record<string, any> = {}): Promise<unknown> {
   await delay(5);
   switch (cmd) {
-    case "app_status": return { vault, unlocked, version: "0.0.1-mock" };
+    case "app_status": return { vault, unlocked, version: "0.0.1-mock", meaning: true };
+    case "parse_query": return mockParse(a.text);
     case "get_settings": return settings;
     case "set_settings": settings = a.settings; return settings;
     case "create_vault":
@@ -166,7 +223,7 @@ export async function invoke(cmd: string, a: Record<string, any> = {}): Promise<
     case "search": {
       const q = a.query;
       const ws = words(q.text);
-      const pool = live().filter((n) => hasTags(n, q.tags));
+      const pool = live().filter((n) => hasTags(n, q.tags) && inRange(n, q.range));
       if (ws.length === 0) return sortList(pool).map((n) => ({ note: summary(n), snippet: previewOf(n.body), score: 0, kind: "filter" }));
       const hits: Hit[] = [];
       for (const n of pool) {
@@ -174,7 +231,66 @@ export async function invoke(cmd: string, a: Record<string, any> = {}): Promise<
         const ok = ws.every((w, i) => nw.some((x) => (i === ws.length - 1 && !q.text.endsWith(" ") ? x.startsWith(w) : x === w || x.startsWith(w))));
         if (ok) hits.push({ note: summary(n), snippet: snippet(n.body, ws), score: ws.filter((w) => n.title.toLowerCase().includes(w)).length, kind: "words" });
       }
+      // Stand-in for meaning search: a few hand-made synonyms.
+      for (const n of pool) {
+        if (hits.some((h) => h.note.id === n.id)) continue;
+        const nw = words(n.title + " " + n.body);
+        if (ws.some((w) => (SYNONYMS[w] ?? []).some((s) => nw.includes(s)))) {
+          hits.push({ note: summary(n), snippet: previewOf(n.body), score: -1, kind: "related" });
+        }
+      }
       return hits.sort((x, y) => y.score - x.score).slice(0, q.limit ?? 50);
+    }
+    case "related": {
+      const n = need(notes.get(a.id));
+      const own = words(n.title + " " + n.body);
+      const mine = new Set(own.filter((w) => w.length > 4));
+      // The stand-in synonyms work both ways here.
+      for (const [k, list] of Object.entries(SYNONYMS)) {
+        if (own.includes(k)) list.forEach((w) => mine.add(w));
+        if (list.some((w) => own.includes(w))) mine.add(k);
+      }
+      return live()
+        .filter((o) => o.id !== n.id)
+        .map((o) => ({ o, shared: words(o.title + " " + o.body).filter((w) => mine.has(w)).length }))
+        .filter((x) => x.shared > 0 || x.o.tags.some((t) => n.tags.some((u) => u.name === t.name)))
+        .sort((x, y) => y.shared - x.shared)
+        .slice(0, 3)
+        .map(({ o }) => ({ note: summary(o), snippet: previewOf(o.body), score: 0.5, kind: "related" }));
+    }
+    case "day_counts": {
+      const counts = new Map<string, number>();
+      for (const n of live()) {
+        const t = a.field === "updated" ? n.updatedAt : n.createdAt;
+        if (t < a.start || t >= a.end) continue;
+        const d = new Date(t);
+        const key = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+        counts.set(key, (counts.get(key) ?? 0) + 1);
+      }
+      return [...counts.entries()].sort();
+    }
+    case "mesh": {
+      const list = live();
+      const groups = ["family", "work", "money", ""];
+      const points = list.map((n) => {
+        const tag = n.tags[0]?.name ?? null;
+        const cluster = Math.max(0, groups.indexOf(tag ?? "")) % 3;
+        const h = [...n.id].reduce((acc, c) => (acc * 31 + c.charCodeAt(0)) >>> 0, 7);
+        const angle = (cluster / 3) * Math.PI * 2;
+        return {
+          id: n.id, title: n.title, cluster, tag, colour: tag ? colours.get(tag) ?? null : null,
+          x: Math.cos(angle) * 0.55 + ((h % 100) / 100 - 0.5) * 0.5,
+          y: Math.sin(angle) * 0.55 + (((h >> 8) % 100) / 100 - 0.5) * 0.5,
+        };
+      });
+      const links: [number, number, number][] = [];
+      points.forEach((p, i) => points.forEach((q, j) => { if (j > i && p.cluster === q.cluster && (i + j) % 3 === 0) links.push([i, j, 0.5]); }));
+      return {
+        points, links, leftOut: 0,
+        clusters: [["family", "kids", "weekend"], ["work", "plan", "review"], ["notes", "ideas", "home"]].map((label, c) => ({
+          label, size: points.filter((p) => p.cluster === c).length,
+        })),
+      };
     }
     case "get_note": { const n = notes.get(a.id); return n ? { ...n, tags: tagRefs(n) } : null; }
     case "create_note": { const n = make(a.body, Date.now()); return { ...n, tags: tagRefs(n) }; }

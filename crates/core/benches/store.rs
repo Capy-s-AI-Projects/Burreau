@@ -1,8 +1,12 @@
-//! Save and word-search timings against the budgets in PLAN.md §5.
+//! Save and search timings against the budgets in PLAN.md §5.
 //! `cargo bench -p burreau-core --bench store [-- <notes>]` (default 10 000 notes)
+//!
+//! With the app's model built (scripts/fetch-model.sh --app) it also times meaning search:
+//! loading the model, embedding every note, hybrid search, related notes and the map.
 
 use std::time::Instant;
 
+use burreau_core::embed::{APP_MODEL, Embedder};
 use burreau_core::keys::DbKey;
 use burreau_core::{SearchQuery, Store};
 
@@ -82,6 +86,8 @@ fn main() {
             t.elapsed().as_secs_f64() * 1000.0 / reps as f64
         );
     }
+    meaning(&mut store, &ids);
+
     let size = std::fs::metadata(dir.path().join("bench.db"))
         .unwrap()
         .len()
@@ -94,5 +100,83 @@ fn main() {
         size as f64 / 1e6,
         raw as f64 / 1e6,
         size as f64 / raw as f64
+    );
+}
+
+fn meaning(store: &mut Store, ids: &[String]) {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../models")
+        .join(APP_MODEL);
+    if !dir.join("model.safetensors").exists() {
+        println!("(no {APP_MODEL} model: skipping meaning search; scripts/fetch-model.sh --app)");
+        return;
+    }
+    // Memory: `cargo run --release -p burreau-core --example model_memory`.
+    let t = Instant::now();
+    let emb = Embedder::load(&dir).unwrap();
+    println!("model load: {:.0} ms", t.elapsed().as_secs_f64() * 1000.0);
+
+    let t = Instant::now();
+    let mut done = 0;
+    loop {
+        let k = store.embed_pending(&emb, 64).unwrap();
+        if k == 0 {
+            break;
+        }
+        done += k;
+    }
+    let secs = t.elapsed().as_secs_f64();
+    println!(
+        "embedded {done} notes in {secs:.1} s ({:.2} ms a note)",
+        secs * 1000.0 / done.max(1) as f64
+    );
+
+    let passages = store.vector_count().unwrap();
+    println!(
+        "{passages} passage vectors ({:.1} MB in memory)",
+        passages as f64 * 272.0 / 1e6 // 256 bytes, a scale, a note id and a passage number
+    );
+
+    for text in [
+        "panda",
+        "animals at the zoo",
+        "money for the trip",
+        "pandda",
+    ] {
+        let q = SearchQuery {
+            text: text.into(),
+            limit: Some(50),
+            ..Default::default()
+        };
+        store.search_hybrid(&q, Some(&emb)).unwrap();
+        let reps = 20;
+        let t = Instant::now();
+        let mut hits = 0;
+        for _ in 0..reps {
+            hits = store.search_hybrid(&q, Some(&emb)).unwrap().len();
+        }
+        println!(
+            "hybrid {text:<24} {:>6.2} ms  ({hits} hits)",
+            t.elapsed().as_secs_f64() * 1000.0 / reps as f64
+        );
+    }
+
+    let reps = 20;
+    let t = Instant::now();
+    for id in ids.iter().take(reps) {
+        store.related(id, 3).unwrap();
+    }
+    println!(
+        "related notes: {:.2} ms",
+        t.elapsed().as_secs_f64() * 1000.0 / reps as f64
+    );
+
+    let t = Instant::now();
+    let mesh = store.mesh().unwrap();
+    println!(
+        "map of {} notes ({} left out): {:.0} ms",
+        mesh.points.len(),
+        mesh.left_out,
+        t.elapsed().as_secs_f64() * 1000.0
     );
 }

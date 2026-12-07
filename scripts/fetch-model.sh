@@ -1,15 +1,36 @@
 #!/usr/bin/env bash
 # Downloads a Model2Vec model into models/<name>/ and checks it against models/checksums.txt.
 # Usage: scripts/fetch-model.sh [model]   (default: potion-base-32M; see models/checksums.txt for the others)
+#        scripts/fetch-model.sh --app     the model the app ships: potion-base-32M cut to 256
+#                                         dimensions and int8 (models/potion-base-32M-256d-int8)
 # Pass --update-checksums to record the hashes of what was downloaded (only when adding a model).
 set -euo pipefail
 cd "$(dirname "$0")/.."
+
+if command -v shasum >/dev/null; then sha() { shasum -a 256 "$@"; }; else sha() { sha256sum "$@"; }; fi
+
+if [[ "${1:-}" == "--app" ]]; then
+  app="models/potion-base-32M-256d-int8"
+  if [[ ! -s "$app/model.safetensors" ]] || ! grep " $app/" models/checksums.txt | sha -c --status - 2>/dev/null; then
+    "$0" potion-base-32M
+    echo "Building $app"
+    cargo run --release -q -p burreau-core --example shrink_model
+  fi
+  if [[ "${2:-}" == "--update-checksums" ]]; then
+    grep -v " $app/" models/checksums.txt > models/checksums.tmp || true
+    sha "$app"/config.json "$app"/tokenizer.json "$app"/model.safetensors >> models/checksums.tmp
+    sort -k2 models/checksums.tmp > models/checksums.txt && rm models/checksums.tmp
+    echo "Recorded checksums for $app"
+  else
+    grep " $app/" models/checksums.txt | sha -c -
+  fi
+  exit 0
+fi
 
 name="${1:-potion-base-32M}"
 update=0
 [[ "${2:-}" == "--update-checksums" ]] && update=1
 dir="models/$name"
-if command -v shasum >/dev/null; then sha() { shasum -a 256 "$@"; }; else sha() { sha256sum "$@"; }; fi
 mkdir -p "$dir"
 
 for f in config.json tokenizer.json model.safetensors; do

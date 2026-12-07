@@ -17,7 +17,7 @@
   const first = $derived(Math.max(0, Math.floor(scrollTop / ROW) - OVERSCAN));
   const last = $derived(Math.min(app.rows.length, Math.ceil((scrollTop + height) / ROW) + OVERSCAN));
   const visible = $derived(app.rows.slice(first, last).map((row, k) => ({ row, index: first + k })));
-  const searching = $derived(app.query.trim() !== "" || app.tagFilters.length > 0);
+  const searching = $derived(app.searching);
 
   // Keep the highlighted row in view.
   $effect(() => {
@@ -79,9 +79,14 @@
               </div>
               <div class="meta">
                 <span class="date">
-                  {app.trashView && n.deletedAt ? `Deleted ${shortDate(n.deletedAt)}` : shortDate(n.createdAt)}
+                  {app.trashView && n.deletedAt
+                    ? `Deleted ${shortDate(n.deletedAt)}`
+                    : app.range?.field === "updated"
+                      ? `Edited ${shortDate(n.updatedAt)}`
+                      : shortDate(n.createdAt)}
                 </span>
                 {#if row.hit.kind === "typo"}<span class="kind" title="Found allowing for a spelling mistake">similar spelling</span>{/if}
+                {#if row.hit.kind === "related"}<span class="kind related" title="Doesn't contain your words, but is about the same thing"><Icon name="sparkle" size={11} />Related</span>{/if}
                 {#each n.tags.slice(0, 3) as t (t.name)}
                   <TagChip
                     small
@@ -201,6 +206,16 @@
 
   .kind {
     font-style: italic;
+  }
+
+  .kind.related {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    flex-shrink: 0;
+    font-style: normal;
+    font-weight: 600;
+    color: var(--accent);
   }
 
   .create-line {
