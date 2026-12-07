@@ -14,7 +14,7 @@ if [[ "${1:-}" == "--app" ]]; then
   if [[ ! -s "$app/model.safetensors" ]] || ! grep " $app/" models/checksums.txt | sha -c --status - 2>/dev/null; then
     "$0" potion-base-32M
     echo "Building $app"
-    cargo run --release -q -p burreau-core --example shrink_model
+    cargo run -q -p burreau-core --example shrink_model
   fi
   if [[ "${2:-}" == "--update-checksums" ]]; then
     grep -v " $app/" models/checksums.txt > models/checksums.tmp || true

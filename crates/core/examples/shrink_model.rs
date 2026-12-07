@@ -1,5 +1,5 @@
 //! Builds the model the app ships from the full one:
-//! `cargo run --release -p burreau-core --example shrink_model [src] [dst]`
+//! `cargo run -p burreau-core --example shrink_model [src] [dst]`
 //! (defaults: models/potion-base-32M → models/potion-base-32M-256d-int8).
 
 use std::path::PathBuf;

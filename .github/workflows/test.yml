@@ -26,6 +26,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       - name: Cache the embedding models
+        id: models
         uses: actions/cache@v4
         with:
           path: |
@@ -33,8 +34,15 @@ jobs:
             models/potion-base-32M-256d-int8
           key: models-32M-${{ hashFiles('models/checksums.txt') }}
 
-      # The full model for the quality test, and the app's 256-dimension int8 copy of it.
-      - name: Fetch and build the embedding models
+      # The full model for the quality test, and the app's 256-dimension int8 copy of it. The copy
+      # is built outside bash: on Windows, Git Bash's perl can't configure the vendored OpenSSL.
+      - name: Fetch the embedding model
+        shell: bash
+        run: scripts/fetch-model.sh potion-base-32M
+      - name: Build the app's model
+        if: steps.models.outputs.cache-hit != 'true'
+        run: cargo run -q -p burreau-core --example shrink_model
+      - name: Check the app's model
         shell: bash
         run: scripts/fetch-model.sh --app
 
