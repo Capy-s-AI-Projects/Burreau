@@ -24,5 +24,9 @@ serde_json = "1"
 anyhow = "1"
 log = "0.4"
 zeroize = "1"
+
+# Only on macOS, whose allocator keeps freed large blocks (see lib.rs). On Windows mimalloc can't
+# be linked with the tokenizer's esaxx, which uses the static C runtime.
+[target.'cfg(target_os = "macos")'.dependencies]
 mimalloc = { version = "0.1", default-features = false }
 libmimalloc-sys = { version = "0.1", default-features = false, features = ["extended"] }

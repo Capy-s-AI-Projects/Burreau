@@ -12,9 +12,11 @@ use burreau_core::embed::APP_MODEL;
 use burreau_core::keys::OsKeychain;
 use tauri::Manager;
 
-/// mimalloc instead of the system allocator: it hands freed memory back to the OS when asked
-/// ([`meaning::release_memory`]). The macOS allocator keeps freed large blocks, so loading the
-/// embedding model once would cost the app ~45 MB for the rest of its life, unloaded or not.
+/// On macOS, mimalloc instead of the system allocator: it hands freed memory back to the OS when
+/// asked ([`meaning::release_memory`]). The macOS allocator keeps freed large blocks, so loading
+/// the embedding model once would cost the app ~45 MB for the rest of its life, unloaded or not.
+/// (glibc and Windows return large freed blocks themselves.)
+#[cfg(target_os = "macos")]
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
@@ -60,7 +62,9 @@ impl log::Log for StderrLog {
 /// be tried and measured with a test folder (see crates/core/examples/dev_vault.rs) without typing.
 #[cfg(debug_assertions)]
 fn dev_unlock(state: &AppState) {
-    let Ok(pass) = std::env::var("BURREAU_DEV_PASSPHRASE") else { return };
+    let Ok(pass) = std::env::var("BURREAU_DEV_PASSPHRASE") else {
+        return;
+    };
     match state.vault.open(burreau_core::Unlock::Passphrase(&pass)) {
         Ok(store) => commands::opened(state, store),
         Err(e) => log::error!("BURREAU_DEV_PASSPHRASE didn't open the notes: {e:#}"),

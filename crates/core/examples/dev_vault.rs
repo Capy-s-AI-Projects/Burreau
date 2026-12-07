@@ -10,11 +10,53 @@ const SET: &str = include_str!("../tests/data/search_quality.json");
 
 /// A tag for notes mentioning any of these words.
 const TAGS: &[(&str, TagColour, &[&str])] = &[
-    ("family", TagColour::Green, &["kids", "mum", "dad", "birthday", "zoo", "grandma", "wedding"]),
-    ("work", TagColour::Blue, &["meeting", "client", "project", "deadline", "manager", "team", "interview"]),
-    ("health", TagColour::Red, &["dentist", "doctor", "gp", "jog", "gym", "run", "pharmacy", "sleep"]),
-    ("money", TagColour::Amber, &["budget", "bank", "tax", "invoice", "mortgage", "savings", "rent"]),
-    ("food", TagColour::Orange, &["recipe", "bread", "sourdough", "dinner", "soup", "cake", "flour"]),
+    (
+        "family",
+        TagColour::Green,
+        &[
+            "kids", "mum", "dad", "birthday", "zoo", "grandma", "wedding",
+        ],
+    ),
+    (
+        "work",
+        TagColour::Blue,
+        &[
+            "meeting",
+            "client",
+            "project",
+            "deadline",
+            "manager",
+            "team",
+            "interview",
+        ],
+    ),
+    (
+        "health",
+        TagColour::Red,
+        &[
+            "dentist", "doctor", "gp", "jog", "gym", "run", "pharmacy", "sleep",
+        ],
+    ),
+    (
+        "money",
+        TagColour::Amber,
+        &[
+            "budget", "bank", "tax", "invoice", "mortgage", "savings", "rent",
+        ],
+    ),
+    (
+        "food",
+        TagColour::Orange,
+        &[
+            "recipe",
+            "bread",
+            "sourdough",
+            "dinner",
+            "soup",
+            "cake",
+            "flour",
+        ],
+    ),
 ];
 
 fn main() -> anyhow::Result<()> {

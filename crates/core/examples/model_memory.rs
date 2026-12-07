@@ -1,6 +1,6 @@
-//! How much memory the embedding model costs, loaded and after unloading (macOS: uses `footprint`,
-//! the number Activity Monitor shows). Runs with mimalloc and collects after loading and
-//! unloading, as the app does (src-tauri/src/meaning.rs):
+//! How much memory the embedding model costs, loaded and after unloading (macOS only: uses
+//! `footprint`, the number Activity Monitor shows). Runs with mimalloc and collects after loading
+//! and unloading, as the app does (src-tauri/src/meaning.rs):
 //! `cargo run --release -p burreau-core --example model_memory`
 
 use std::path::Path;
@@ -8,12 +8,16 @@ use std::time::Instant;
 
 use burreau_core::embed::{APP_MODEL, Embedder};
 
+#[cfg(target_os = "macos")]
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 fn collect() {
     // SAFETY: mi_collect only takes the allocator's own locks.
-    unsafe { libmimalloc_sys::mi_collect(true) };
+    #[cfg(target_os = "macos")]
+    unsafe {
+        libmimalloc_sys::mi_collect(true)
+    };
 }
 
 /// The process's physical footprint as `footprint` prints it ("12 MB").

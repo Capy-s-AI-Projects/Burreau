@@ -33,7 +33,10 @@ const BATCH: usize = 8;
 /// Gives memory freed since the last call back to the OS (see the allocator in lib.rs).
 pub fn release_memory() {
     // SAFETY: mi_collect only takes the allocator's own locks; it is safe from any thread.
-    unsafe { libmimalloc_sys::mi_collect(true) };
+    #[cfg(target_os = "macos")]
+    unsafe {
+        libmimalloc_sys::mi_collect(true)
+    };
 }
 
 pub struct Meaning {
